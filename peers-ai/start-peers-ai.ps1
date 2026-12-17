@@ -22,6 +22,13 @@ if (-not (Test-Port 8812)) {
   Write-Host 'Starting Peers AI voice service (port 8812, for phone and Phone Link calls)...'
   Start-Process powershell -ArgumentList @('-NoExit', '-Command', "Set-Location '$root\voice'; `$host.UI.RawUI.WindowTitle='Peers AI voice'; node server.js") -WindowStyle Minimized
 } else { Write-Host 'Peers AI voice service already running.' }
+# Every phone call (made or received through Phone Link) goes to this PC by default.
+Start-Process powershell -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$root\voice\phonelink.ps1`"", 'watch') -WindowStyle Hidden
+# Free speech models on this PC (hearing + voice), used when Settings > Calling is set to "Free, on this PC".
+if ((Test-Path "$root\voice\.venv\Scripts\python.exe") -and -not (Test-Port 8814)) {
+  Write-Host 'Starting Peers AI free speech models (port 8814)...'
+  Start-Process powershell -ArgumentList @('-NoExit', '-Command', "Set-Location '$root\voice'; `$host.UI.RawUI.WindowTitle='Peers AI free speech'; `$env:PYTHONIOENCODING='utf-8'; .venv\Scripts\python.exe local_ai.py --warm") -WindowStyle Minimized
+}
 
 if (-not (Test-Port 5181)) {
   Write-Host 'Starting Peers AI app (port 5181)...'

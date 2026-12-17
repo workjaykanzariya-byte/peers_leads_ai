@@ -2,6 +2,7 @@
 #   phonelink.ps1 dial 9876543210   -> types the number on Phone Link's dial pad and presses Call
 #   phonelink.ps1 hangup            -> presses Phone Link's end-call button
 #   phonelink.ps1 state             -> prints "in_call" or "idle"
+#   phonelink.ps1 watch           -> keeps running; moves every new call to this PC (you can move it back by hand)
 #   phonelink.ps1 dump              -> lists Phone Link's buttons (for troubleshooting)
 param([string]$Action, [string]$Number)
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -18,6 +19,8 @@ Add-Type -Namespace PL -Name Mouse -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
 [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, System.UIntPtr e);
 [DllImport("user32.dll")] public static extern bool GetCursorPos(out System.Drawing.Point p);
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
+[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, System.UIntPtr e);
 '@ -ReferencedAssemblies System.Drawing
 function Click-El($el) {
   $r = $el.Current.BoundingRectangle
@@ -29,8 +32,33 @@ function Click-El($el) {
   Start-Sleep -Milliseconds 120
   [PL.Mouse]::SetCursorPos($old.X, $old.Y) | Out-Null
 }
+# Keys typed by Peers AI go to the window in front, so bring Phone Link to the front first
+# (while you are in the browser, Windows would otherwise send them to the browser).
+function Show-PhoneLink {
+  $w = Get-Windows | Where-Object { $_.Current.Name -eq 'Phone Link' } | Select-Object -First 1
+  if (-not $w) { return }
+  try { $w.SetFocus() } catch {}
+  [PL.Mouse]::SetForegroundWindow([System.IntPtr]$w.Current.NativeWindowHandle) | Out-Null
+  Start-Sleep -Milliseconds 300
+}
 function Get-EndButtons {
   Get-Buttons | Where-Object { $_.Current.Name -match '^(End call|End|Hang up|Hangup|Decline)$' -or $_.Current.AutomationId -match 'EndCall|HangUp|Hangup|Decline' }
+}
+
+function Move-ToPC([int]$seconds) {
+  $start = Get-Date; $until = $start.AddSeconds($seconds)
+  while ((Get-Date) -lt $until) {
+    $t = @(Get-Buttons) | Where-Object { $_.Current.AutomationId -eq 'TransferButton' } | Select-Object -First 1
+    if (-not $t) { if (-not @(Get-EndButtons).Count -and (Get-Date) -gt $start.AddSeconds(8)) { return 'no call' }; Start-Sleep -Milliseconds 700; continue }
+    if ($t.Current.Name -notmatch 'to PC') { return 'on PC' }
+    # Press it directly (works even if the window is on another screen or covered), and also click it with the mouse.
+    try { $t.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() } catch { Click-El $t }
+    Start-Sleep -Milliseconds 1200
+    $ok = @(Get-Buttons) | Where-Object { $_.Current.Name -match '^Transfer call to PC$' } | Select-Object -First 1
+    if ($ok) { try { $ok.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() } catch { Click-El $ok } }
+    Start-Sleep -Milliseconds 1800
+  }
+  return 'still on phone'
 }
 
 switch ($Action) {
@@ -43,6 +71,13 @@ switch ($Action) {
     foreach ($w in Get-Windows) {
       try { $wp = $w.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern); if ($wp.Current.WindowVisualState -ne 'Normal') { $wp.SetWindowVisualState('Normal'); Start-Sleep -Milliseconds 800 } } catch {}
     }
+    # Make sure the Calls tab (with the dial pad) is open.
+    if (-not (@(Get-Buttons) | Where-Object { $_.Current.AutomationId -eq 'ButtonCall' })) {
+      foreach ($w in Get-Windows) {
+        $tab = $w.FindFirst($TS::Descendants, (New-Object System.Windows.Automation.PropertyCondition($AE::AutomationIdProperty, 'CallingNodeAutomationId')))
+        if ($tab) { try { $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } catch {}; Start-Sleep -Seconds 2 }
+      }
+    }
     $buttons = @(Get-Buttons)
     $call = $buttons | Where-Object { $_.Current.AutomationId -eq 'ButtonCall' } | Select-Object -First 1
     if (-not $call) { Write-Output 'error: open the Calls tab in Phone Link (dial pad not found)'; exit 1 }
@@ -53,6 +88,7 @@ switch ($Action) {
     $read = { ($AE::RootElement.FindFirst($TS::Descendants, (New-Object System.Windows.Automation.PropertyCondition($AE::AutomationIdProperty, 'ButtonCall')))).Current.Name -replace '[^0-9]', '' }
     $shown = ''
     for ($try = 0; $try -lt 3; $try++) {
+      Show-PhoneLink
       try { $key.SetFocus() } catch {}
       Start-Sleep -Milliseconds 400
       [System.Windows.Forms.SendKeys]::SendWait('{BACKSPACE 20}')
@@ -68,28 +104,35 @@ switch ($Action) {
     if (-not $shown.EndsWith($n)) { Write-Output "error: Phone Link is ready to dial [$shown], not $n"; exit 1 }
     Start-Sleep -Milliseconds 400
     # Press Call from the keyboard (focus the Call button, press Space); a click is the fallback.
+    Show-PhoneLink
     try { $call.SetFocus() } catch {}
     Start-Sleep -Milliseconds 300
     [System.Windows.Forms.SendKeys]::SendWait(' ')
-    Start-Sleep -Milliseconds 1500
-    if (-not @(Get-EndButtons).Count) { try { Invoke-El $call } catch {} }
+    # Wait for the call screen; if it does not come, press Call directly, then with the mouse.
+    $started = { for ($i = 0; $i -lt 8; $i++) { if (@(Get-EndButtons).Count) { return $true }; Start-Sleep -Milliseconds 500 }; return $false }
+    if (-not (& $started)) { try { Invoke-El $call } catch {} }
+    if (-not (& $started)) { Show-PhoneLink; Click-El $call; & $started | Out-Null }
     # The agent needs the call's sound on this PC: if Phone Link put it on the phone, move it to the PC.
-    for ($i = 0; $i -lt 10; $i++) {
-      Start-Sleep -Milliseconds 700
-      $t = @(Get-Buttons) | Where-Object { $_.Current.AutomationId -eq 'TransferButton' } | Select-Object -First 1
-      if ($t) {
-        if ($t.Current.Name -match 'to PC') {
-          Click-El $t; Start-Sleep -Milliseconds 1500
-          # Phone Link may ask to confirm with a second "Transfer call to PC" button.
-          $ok = @(Get-Buttons) | Where-Object { $_.Current.Name -match '^Transfer call to PC$' } | Select-Object -First 1
-          if ($ok) { Click-El $ok; Start-Sleep -Milliseconds 1500 }
-        }
-        break
-      }
-    }
+    # Phone Link ignores the press while the call is still connecting, so keep trying for about 15 s.
+    Move-ToPC 15
     if (-not @(Get-EndButtons).Count) { Start-Sleep -Seconds 2 }
     if (-not @(Get-EndButtons).Count) { Write-Output "error: pressed Call but Phone Link did not start the call"; exit 1 }
     Write-Output "dialing $n"
+  }
+  'transfer' { Write-Output (Move-ToPC 25) }
+  'watch' {
+    # Runs in the background: every call (made or received) is moved to this PC once, when it starts.
+    # If you then move it back to the mobile by hand, it stays there.
+    $m = New-Object System.Threading.Mutex($false, 'PeersAI-PhoneLink-Watch'); if (-not $m.WaitOne(0)) { exit 0 }
+    $handled = $false
+    while ($true) {
+      try {
+        $t = @(Get-Buttons) | Where-Object { $_.Current.AutomationId -eq 'TransferButton' } | Select-Object -First 1
+        if ($t -and -not $handled) { $handled = $true; Move-ToPC 15 | Out-Null }
+        elseif (-not $t -and -not @(Get-EndButtons).Count) { $handled = $false }
+      } catch {}
+      Start-Sleep -Milliseconds 1500
+    }
   }
   'hangup' {
     $b = @(Get-EndButtons) | Select-Object -First 1

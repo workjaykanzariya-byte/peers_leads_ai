@@ -45,6 +45,11 @@ class Conf
             'id' => 'ollama', 'name' => 'Local (Ollama on this computer)', 'type' => 'ollama',
             'base_url' => env('OLLAMA_URL', 'http://127.0.0.1:11434'), 'builtin' => true,
         ]);
+        // The Sarvam key saved under Calling also answers callers in Indian languages (unless a Sarvam provider is already added).
+        $sarvam = static::get('voice.sarvam_key', null, $ws);
+        if ($sarvam && ! collect($list)->contains(fn ($p) => str_contains(strtolower($p['base_url'] ?? ''), 'sarvam'))) {
+            $list[] = ['id' => 'sarvam', 'name' => 'Sarvam (Indian languages)', 'type' => 'openai', 'base_url' => 'https://api.sarvam.ai/v1', 'api_key' => $sarvam, 'builtin' => true];
+        }
 
         return $list;
     }

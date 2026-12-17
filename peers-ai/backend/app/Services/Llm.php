@@ -27,7 +27,7 @@ class Llm
                     'stream' => false,
                     'think' => str_starts_with($opt['model'], 'qwen3') ? false : null,
                     'format' => ($opt['json'] ?? false) ? 'json' : null,
-                    'options' => ['temperature' => (float) $opt['temperature'], 'num_ctx' => $opt['num_ctx'] ?? 8192],
+                    'options' => array_filter(['temperature' => (float) $opt['temperature'], 'num_ctx' => $opt['num_ctx'] ?? 8192, 'num_predict' => $opt['num_predict'] ?? null], fn ($v) => $v !== null),
                     'keep_alive' => '30m',
                 ], fn ($v) => $v !== null));
                 $r->throw();

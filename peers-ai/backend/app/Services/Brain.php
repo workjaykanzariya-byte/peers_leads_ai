@@ -46,6 +46,17 @@ class Brain
         return static::fill($agent->welcome_message, static::vars($agent, $call));
     }
 
+    /** Settings > Models: a provider named "Sarvam" (or the agent's own choice) answers callers who speak Hindi, Gujarati, etc. */
+    public static function indicLlm(Agent $agent): ?array
+    {
+        if (! empty($agent->settings['language']['indic_llm']['provider'])) {
+            return array_merge(static::llm($agent), $agent->settings['language']['indic_llm']);
+        }
+        $p = collect(\App\Support\Conf::providers($agent->workspace_id))->first(fn ($p) => str_contains(strtolower(($p['base_url'] ?? '').' '.($p['name'] ?? '')), 'sarvam') && ! empty($p['api_key']));
+
+        return $p ? array_merge(static::llm($agent), ['provider' => $p['id'], 'model' => 'sarvam-105b', 'timeout' => 30]) : null;
+    }
+
     public static function llm(Agent $agent): array
     {
         return array_merge(Llm::DEFAULT, array_filter($agent->llm ?? [], fn ($v) => $v !== null && $v !== ''), ['timeout' => 90]);
@@ -80,7 +91,7 @@ class Brain
         $voice = $call->channel !== 'chat';
         $parts[] = "## Conversation rules\n- ".($voice ? 'This is a live phone call. Reply with what you would say out loud: short, natural, no markdown, no lists, no emojis.' : 'This is a text chat. Keep replies short and friendly.')
             ."\n- If the caller asks a question, answer it first (from the knowledge below when it has the answer), then continue with your own questions."
-            ."\n- Current time: {$vars['current_time']}.\n- Language: ".static::languageName($agent->language).'.';
+            ."\n- Language: ".static::languageName($agent->language).'.';
         if ($call->contact?->memory && ($agent->settings['memory']['use'] ?? true)) {
             $parts[] = "## What we know from earlier conversations with this person\n".$call->contact->memory;
         }
@@ -88,11 +99,37 @@ class Brain
         if ($tools) {
             $parts[] = $tools;
         }
-        if ($knowledge) {
-            $parts[] = "## Knowledge (use it to answer; do not mention that you have documents)\n".implode("\n---\n", $knowledge);
-        }
 
         return implode("\n\n", array_filter($parts));
+    }
+
+    /**
+     * What changes every turn (time, matching knowledge) goes in a separate note right before the caller's words,
+     * so the long fixed part above stays the same and the model can reuse it instead of re-reading it each turn.
+     */
+    public static function turnNote(Agent $agent, Call $call, array $knowledge, string $userText = ''): string
+    {
+        $note = 'Current time: '.static::vars($agent, $call)['current_time'].'.';
+        if ($agent->language === 'multi') { // say plainly which language to answer in: small models drift otherwise
+            $note .= "\n".match (true) {
+                (bool) preg_match('/[\x{0A80}-\x{0AFF}]/u', $userText) => 'The caller is speaking Gujarati: reply in Gujarati, written in Gujarati script.',
+                (bool) preg_match('/[\x{0900}-\x{097F}]/u', $userText) => 'The caller is speaking Hindi: reply in Hindi, written in Devanagari script.',
+                (bool) preg_match('/[\x{0980}-\x{0D7F}]/u', $userText) => 'Reply in the caller\'s language, in its own script.',
+                default => 'The caller is speaking English: reply in English.',
+            };
+        }
+        if ($knowledge) {
+            $note .= "\n\n## Knowledge (use it to answer; do not mention that you have documents)\n".implode("\n---\n", $knowledge);
+        }
+
+        return $note;
+    }
+
+    /** Load the model and read the fixed part of the prompt ahead of time, so the first answer on a call is quick. */
+    public static function warm(Agent $agent, Call $call): void
+    {
+        Llm::chat([['role' => 'system', 'content' => static::system($agent, $call, [])], ['role' => 'user', 'content' => 'Hello']],
+            static::llm($agent) + ['num_predict' => 1], $agent->workspace_id);
     }
 
     protected static function toolsText(Agent $agent): string
@@ -142,9 +179,15 @@ class Brain
                 $messages[] = ['role' => 'system', 'content' => 'Tool result: '.$m['text']];
             }
         }
+        $messages[] = ['role' => 'system', 'content' => static::turnNote($agent, $call, $kb, $userText)];
         $messages[] = ['role' => 'user', 'content' => $userText];
 
-        $r = Llm::chat($messages, static::llm($agent), $agent->workspace_id);
+        $opt = static::llm($agent);
+        // The caller is speaking an Indian language: use the Indian-language model when one is set up (small local models garble Hindi and Gujarati).
+        if (preg_match('/[\x{0900}-\x{0D7F}]/u', $userText) && ($indic = static::indicLlm($agent))) {
+            $opt = $indic;
+        }
+        $r = Llm::chat($messages, $opt, $agent->workspace_id);
         $tokens = $r['tokens'];
         $ms = $r['ms'];
         $actions = static::actions($r['text']);
@@ -154,7 +197,7 @@ class Brain
                 $result = static::runCustom($agent, $a['name'], $a['args']);
                 $messages[] = ['role' => 'assistant', 'content' => $r['text']];
                 $messages[] = ['role' => 'system', 'content' => "Result of {$a['name']}: $result\nNow answer the caller."];
-                $r = Llm::chat($messages, static::llm($agent), $agent->workspace_id);
+                $r = Llm::chat($messages, $opt, $agent->workspace_id);
                 $tokens += $r['tokens'];
                 $ms += $r['ms'];
                 $actions = array_merge([['type' => 'tool', 'name' => $a['name'], 'args' => $a['args'], 'result' => $result]], static::actions($r['text']));

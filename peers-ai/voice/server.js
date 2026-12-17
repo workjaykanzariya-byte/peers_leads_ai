@@ -56,8 +56,14 @@ const indianLang = (text) => SCRIPTS.find(([re]) => re.test(text))?.[1]
 const SARVAM_VOICE = { 'gu-IN': 'pooja_gu_conversational' }
 
 // Text to 8 kHz mu-law: Deepgram Aura for English, Sarvam for Indian languages.
+const LOCAL_AI = process.env.LOCAL_AI || 'http://127.0.0.1:8814' // free speech models on this PC (local_ai.py)
 const speak = async (text, call) => {
   const lang = indianLang(text)
+  if (call.tts?.provider === 'local') {
+    const r = await fetch(`${LOCAL_AI}/tts`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, lang: lang || 'en', voice: call.tts.voice_sample || null }) }).catch((e) => ({ ok: false, statusText: e.message }))
+    if (!r.ok) { console.error('local voice:', r.status || '', r.statusText); return null }
+    return Buffer.from(await r.arrayBuffer())
+  }
   if (lang) {
     if (!call.sarvam_key) { console.error(`no Sarvam key: cannot speak ${lang}. Add it in Peers AI Settings > Calling.`); return null }
     const r = await fetch('https://api.sarvam.ai/text-to-speech', {
@@ -77,6 +83,37 @@ const speak = async (text, call) => {
   return Buffer.from(await r.arrayBuffer())
 }
 
+// Free listening on this PC: detects when the caller starts and stops talking, then Whisper writes down the sentence.
+const localListener = ({ hint, pauseMs, onStart, onText }) => {
+  let parts = [], pre = [], speechMs = 0, silenceMs = 0, active = false, noise = 0.005, busyMs = 0
+  const level = (b) => { let s = 0; for (let i = 0; i < b.length; i++) { const v = MU[b[i]] / 32768; s += v * v } return Math.sqrt(s / Math.max(1, b.length)) }
+  const finish = async () => {
+    const audio = Buffer.concat(parts); parts = []; active = false
+    if (speechMs < 250) return
+    const r = await fetch(`${LOCAL_AI}/stt${hint ? `?lang=${hint}` : ''}`, { method: 'POST', body: audio }).then((x) => x.json()).catch((e) => ({ error: e.message }))
+    if (r.error) return console.error('local listening:', r.error)
+    if (process.env.VOICE_DEBUG) console.log(`heard (${r.lang}, ${r.ms} ms):`, r.text)
+    if (r.text) onText(r.text, r.lang)
+  }
+  return {
+    readyState: WebSocket.OPEN,
+    close() { this.readyState = 3 },
+    send(b) {
+      const ms = b.length / 8, e = level(b), loud = e > Math.max(0.012, noise * 3)
+      if (!active) {
+        if (!loud) noise = noise * 0.95 + e * 0.05 // learn the background level from quiet moments only
+        pre.push(b); while (pre.length > 15) pre.shift()
+        busyMs = loud ? busyMs + ms : 0
+        if (busyMs >= 200) { active = true; parts = [...pre]; speechMs = busyMs; silenceMs = 0; onStart() }
+        return
+      }
+      parts.push(b)
+      if (loud) { speechMs += ms; silenceMs = 0 } else silenceMs += ms
+      if (silenceMs >= pauseMs + 200 || speechMs > 15000) finish()
+    },
+  }
+}
+
 const readBody = (req) => new Promise((ok) => { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => ok(Object.fromEntries(new URLSearchParams(b)))) })
 
 // 1. Provider asks what to do when the call is answered: stream the audio to us.
@@ -85,7 +122,9 @@ const server = http.createServer(async (req, res) => {
   const host = req.headers['x-forwarded-host'] || req.headers.host
   if (kind === 'phonelink') {
     // Dial or hang up on this PC's Phone Link. Only for requests from this PC.
-    const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)
+    // Only this PC may dial: requests that came in through the public web address (Cloudflare) are refused.
+    const viaInternet = req.headers['cf-connecting-ip'] || req.headers['cf-ray'] || req.headers['x-forwarded-for']
+    const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) && !viaInternet
     if (!local || process.platform !== 'win32' || req.method !== 'POST') { res.writeHead(403); res.end(''); return }
     const q = new URL(req.url, 'http://x').searchParams
     const action = provider // /phonelink/{dial|hangup|state}
@@ -124,7 +163,7 @@ wss.on('connection', (tw, req) => {
   const [, , , uidFromUrl] = req.url.split('/')
   let streamSid = null, call = null, dg = null, buffer = '', timer = null, speaking = false, busy = false, waitHello = false, endReason = 'user_hangup'
   // Phone Link calls: the agent's voice is played on this PC straight into the virtual cable (never the speakers).
-  let player = null, localOut = false, speakTimer = null
+  let player = null, localOut = false, speakTimer = null, sayId = 0, speakUntil = 0
   const rec = recorder()
   const startPlayer = () => {
     player = spawn(process.env.PYTHON || 'python', [fileURLToPath(new URL('./pl_play.py', import.meta.url))], { stdio: ['pipe', 'ignore', 'pipe'] })
@@ -133,7 +172,7 @@ wss.on('connection', (tw, req) => {
     player.stdin.on('error', () => {})
   }
   const stopSpeaking = () => {
-    rec.cut()
+    rec.cut(); sayId++; speakUntil = 0
     if (localOut) { clearTimeout(speakTimer); player?.kill(); startPlayer() } else tw.send(JSON.stringify({ event: 'clear', streamSid }))
     speaking = false
   }
@@ -143,6 +182,18 @@ wss.on('connection', (tw, req) => {
     text = text.replace(/`?NO_RESPONSE_NEEDED`?/g, '').trim() // the agent chose to stay quiet (caller asked to wait)
     if (!text) return
     speaking = true
+    if (call.tts?.provider === 'local' && localOut) { // free voice: speak sentence by sentence so the first one starts sooner
+      const id = ++sayId
+      for (const part of text.split(/(?<=[.!?।?])\s+/).filter(Boolean)) {
+        const a = await speak(part, call)
+        if (id !== sayId) return // interrupted
+        if (!a) continue
+        rec.agent(a); player?.stdin.write(a)
+        clearTimeout(speakTimer); speakUntil = Math.max(speakUntil, Date.now()) + a.length / 8
+        speakTimer = setTimeout(() => { speaking = false }, speakUntil - Date.now() + 300)
+      }
+      return
+    }
     const audio = await speak(text, call)
     if (!audio) { speaking = false; return }
     rec.agent(audio)
@@ -176,6 +227,7 @@ wss.on('connection', (tw, req) => {
       if (localOut) startPlayer()
       call = await api('/voice/start', { uid: uidFromUrl !== 'inbound' ? uidFromUrl : null, to: p.to, from: p.from, provider_call_id: m.start.callSid }).catch((e) => { console.error(e.message); tw.close(); return null })
       if (!call) return
+      api(`/voice/${call.uid}/warm`).catch(() => {}) // get the agent's model ready while the phone rings
       const lang = call.language || 'en-IN'
       // 'multi' = follow the caller: English/Hindi (mixed) plus a Gujarati listener; each sentence keeps the clearer result.
       const langs = lang === 'multi' ? ['multi', 'gu'] : [lang.startsWith('en') ? 'en' : lang.slice(0, 2)]
@@ -189,7 +241,14 @@ wss.on('connection', (tw, req) => {
         if (waitHello) { waitHello = false; buffer = ''; say(call.welcome); return }
         buffer += ' ' + best.text; clearTimeout(timer); timer = setTimeout(answer, 0)
       }
-      dg = langs.map((code, i) => {
+      if (call.stt?.provider === 'local') {
+        dg = [localListener({
+          hint: lang === 'multi' ? null : lang.slice(0, 2), pauseMs: call.pause_ms || 500,
+          onStart: () => { if (speaking && call.settings?.call?.interruptible !== false) stopSpeaking() },
+          onText: (text, code) => { tw.send(JSON.stringify({ event: 'heard', streamSid })); heardBy.local = { lang: code, text, conf: 1 }; commit() },
+        })]
+        if (!waitHello) say(call.welcome)
+      } else dg = langs.map((code, i) => {
         const ws = new WebSocket(`wss://api.deepgram.com/v1/listen?model=nova-3&encoding=mulaw&sample_rate=8000&language=${code}&interim_results=true&endpointing=${call.pause_ms || 500}&smart_format=true`, { headers: { Authorization: `Token ${call.stt.key}` } })
         ws.on('message', (d) => {
           const t = JSON.parse(d)

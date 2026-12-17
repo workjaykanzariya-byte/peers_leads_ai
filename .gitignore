@@ -6,3 +6,9 @@ node_modules/
 backend/.qa-credentials
 backend/.env
 backups/
+
+# Peers AI local voice models (Python env and downloaded models)
+peers-ai/voice/.venv/
+peers-ai/voice/models/
+peers-ai/voice/*.log
+peers-ai/public-urls.txt

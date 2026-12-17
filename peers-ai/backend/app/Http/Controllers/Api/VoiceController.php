@@ -53,6 +53,15 @@ class VoiceController extends Controller
         ];
     }
 
+    /** Called right after start: gets the model ready so the first reply is quick. */
+    public function warm(Request $r, Call $call)
+    {
+        $this->guard($r);
+        Brain::warm($call->agent, $call);
+
+        return ['ok' => true];
+    }
+
     public function turn(Request $r, Call $call)
     {
         $this->guard($r);

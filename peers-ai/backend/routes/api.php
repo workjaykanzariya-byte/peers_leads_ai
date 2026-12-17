@@ -17,6 +17,7 @@ Route::get('/health', fn () => ['ok' => true, 'app' => 'peers-ai']);
 
 // Voice service (phone calls), protected by VOICE_SECRET.
 Route::post('/voice/start', [\App\Http\Controllers\Api\VoiceController::class, 'start']);
+Route::post('/voice/{call}/warm', [\App\Http\Controllers\Api\VoiceController::class, 'warm']);
 Route::post('/voice/{call}/turn', [\App\Http\Controllers\Api\VoiceController::class, 'turn']);
 Route::post('/voice/{call}/end', [\App\Http\Controllers\Api\VoiceController::class, 'end']);
 Route::post('/voice/{call}/recording', [\App\Http\Controllers\Api\VoiceController::class, 'recording']);
