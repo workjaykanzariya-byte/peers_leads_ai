@@ -1,0 +1,60 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Peers Leads</title>
+  <link rel="stylesheet" href="panel.css" />
+</head>
+<body>
+  <header>
+    <img src="icons/icon32.png" alt="" />
+    <div><b>Peers Leads</b><small id="who">Not connected</small></div>
+    <button id="gear" class="icon" title="Settings">⚙</button>
+  </header>
+
+  <section id="setup" hidden>
+    <h2>Connect to Peers Leads</h2>
+    <p class="muted">In Peers Leads open <b>Chrome extension</b> (left menu), click <b>Create extension key</b> and paste it here.</p>
+    <label>Peers Leads address<input id="api" placeholder="http://127.0.0.1:8810" /></label>
+    <label>Extension key<input id="token" placeholder="Paste the key" /></label>
+    <button id="saveSetup" class="primary">Connect</button>
+    <p id="setupMsg" class="msg"></p>
+  </section>
+
+  <section id="main" hidden>
+    <div id="notProfile" class="empty" hidden>
+      <p>Open someone's LinkedIn profile and their details show up here.</p>
+    </div>
+    <div id="profile" hidden>
+      <div class="person">
+        <img id="avatar" alt="" />
+        <div>
+          <h1 id="name"></h1>
+          <p id="headline" class="muted"></p>
+          <p id="meta" class="muted small"></p>
+        </div>
+      </div>
+      <div id="inApp" class="banner" hidden></div>
+
+      <h3>Contact details</h3>
+      <dl id="details"></dl>
+      <button id="getContact" class="secondary">Get email &amp; phone</button>
+      <p id="contactMsg" class="msg small"></p>
+
+      <div id="companyBox" hidden>
+        <h3>Company</h3>
+        <div class="person small-co"><img id="coLogo" alt="" /><div><b id="coName"></b><p id="coTag" class="muted small"></p></div></div>
+        <dl id="coDetails"></dl>
+      </div>
+      <p id="coMsg" class="msg small"></p>
+
+      <h3>Save</h3>
+      <label>List<select id="list"><option value="">No list</option></select></label>
+      <label>Campaign<select id="campaign"><option value="">Don't add to a campaign</option></select></label>
+      <button id="save" class="primary">Save to Peers Leads</button>
+      <p id="saveMsg" class="msg"></p>
+    </div>
+  </section>
+  <script src="panel.js"></script>
+</body>
+</html>

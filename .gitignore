@@ -1,0 +1,8 @@
+database/pgdata/
+database/.pg-*
+database/*.log
+automation/sessions/
+node_modules/
+backend/.qa-credentials
+backend/.env
+backups/

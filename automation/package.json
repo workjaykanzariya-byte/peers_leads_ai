@@ -1,0 +1,9 @@
+{
+  "name": "peers-leads-automation",
+  "private": true,
+  "type": "module",
+  "description": "Browser driver for Peers Leads Live mode. Uses the installed Google Chrome with one saved profile per LinkedIn account.",
+  "dependencies": {
+    "playwright-core": "^1.50.0"
+  }
+}
