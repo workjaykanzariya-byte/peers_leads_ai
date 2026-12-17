@@ -32,5 +32,9 @@ if (-not (Test-Port 5180)) {
   Start-Sleep -Seconds 4
 } else { Write-Host 'App already running.' }
 
+# Link to the live site (leads.peersglobal.com). server-link.ps1 exits by itself if it is already running.
+Write-Host 'Starting link to the live site...'
+Start-Process powershell -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$root\server-link.ps1`"") -WindowStyle Hidden
+
 Start-Process 'http://127.0.0.1:5180'
 Write-Host 'Peers Leads is running at http://127.0.0.1:5180'

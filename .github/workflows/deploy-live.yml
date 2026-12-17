@@ -1,0 +1,67 @@
+# Deploys the Peers Leads and Peers AI web pages to the live server when main changes.
+# Only the built web pages (frontend/dist, peers-ai/frontend/dist) are copied.
+# The APIs and the LinkedIn automation run on the office PC and are not touched by this workflow.
+name: Deploy live site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'frontend/**'
+      - 'peers-ai/frontend/**'
+      - '.github/workflows/deploy-live.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-live
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SERVER: deploy@129.203.64.231
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build Peers Leads
+        working-directory: frontend
+        run: npm ci && npm run build
+
+      - name: Build Peers AI
+        working-directory: peers-ai/frontend
+        run: npm ci && npm run build
+
+      - name: Set up SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519
+          echo "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/id_ed25519 ~/.ssh/known_hosts
+
+      # New asset files first, then index.html, then remove old assets, so visitors never get a half-updated page.
+      - name: Upload Peers Leads
+        run: |
+          rsync -rz --chmod=D755,F644 --exclude index.html frontend/dist/ $SERVER:/var/www/peers/frontend/dist/
+          rsync -rz --chmod=D755,F644 frontend/dist/index.html $SERVER:/var/www/peers/frontend/dist/
+          rsync -rz --delete --chmod=D755,F644 frontend/dist/ $SERVER:/var/www/peers/frontend/dist/
+
+      - name: Upload Peers AI
+        run: |
+          rsync -rz --chmod=D755,F644 --exclude index.html peers-ai/frontend/dist/ $SERVER:/var/www/peers/peers-ai/frontend/dist/
+          rsync -rz --chmod=D755,F644 peers-ai/frontend/dist/index.html $SERVER:/var/www/peers/peers-ai/frontend/dist/
+          rsync -rz --delete --chmod=D755,F644 peers-ai/frontend/dist/ $SERVER:/var/www/peers/peers-ai/frontend/dist/
+
+      - name: Check the live sites
+        run: |
+          for u in https://leads.peersglobal.com/ https://ai.leads.peersglobal.com/; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "$u"); echo "$u $code"; test "$code" = 200
+          done
