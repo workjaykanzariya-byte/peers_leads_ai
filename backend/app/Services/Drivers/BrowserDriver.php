@@ -16,6 +16,9 @@ use Symfony\Component\Process\Process;
  */
 class BrowserDriver implements LinkedinDriver
 {
+    /** Local port of the remote sign-in view (127.0.0.1 only). */
+    public const REMOTE_PORT = 8815;
+
     public function mode(): string
     {
         return 'done';
@@ -230,13 +233,15 @@ class BrowserDriver implements LinkedinDriver
     }
 
     /** Opens a visible browser window so the user can sign in to LinkedIn themselves. */
-    public static function openLogin(LinkedinAccount $a): void
+    public static function openLogin(LinkedinAccount $a, ?string $remoteToken = null): void
     {
         $dir = static::sessionDir($a);
         if (! is_dir($dir)) {
             @mkdir($dir, 0777, true);
         }
-        $payload = base64_encode(json_encode(['session_dir' => $dir, 'headless' => false]));
+        // With a remote token the window runs hidden on this PC and is shown inside the website (see automation/remote-view.mjs).
+        $payload = base64_encode(json_encode(['session_dir' => $dir, 'headless' => false]
+            + ($remoteToken ? ['remote' => true, 'remote_token' => $remoteToken, 'remote_port' => static::REMOTE_PORT] : [])));
         // Set the full Windows environment first (see NodeEnv), then start node detached.
         $sets = collect(NodeEnv::get())->map(fn ($v, $k) => 'set "'.$k.'='.$v.'"')->implode(' && ');
         $cmd = 'start "" /B node "'.static::script().'" login '.$payload;

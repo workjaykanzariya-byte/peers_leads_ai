@@ -3,6 +3,7 @@ import { useOutletContext } from 'react-router-dom'
 import { Plus, Settings2, Trash2, RefreshCw, LogIn, ShieldCheck, Crown, Clock, Gauge, Info } from 'lucide-react'
 import { Linkedin } from '../components/icons'
 import { get, post, put, del } from '../lib/api'
+import RemoteSignIn, { isRemote } from '../components/RemoteSignIn'
 import { Avatar, Badge, Confirm, Drawer, Empty, Field, Loading, Modal, PageHeader, Segmented, StatusBadge, Tabs, Toggle, cx, useAction, useToast } from '../components/ui'
 
 const LIMIT_ROWS = [
@@ -30,6 +31,7 @@ function AccountSettings({ account, kbs, max, onSaved, onClose }) {
   const [a, setA] = useState(account)
   const [tab, setTab] = useState('limits')
   const [waiting, setWaiting] = useState(false)
+  const [remoteView, setRemoteView] = useState(false)
   const [run, busy] = useAction()
   const toast = useToast()
   useEffect(() => setA(account), [account])
@@ -78,19 +80,24 @@ function AccountSettings({ account, kbs, max, onSaved, onClose }) {
             <div className="space-y-2 text-slate-500"><p>You sign in to LinkedIn <b>once</b>, yourself, in the window that opens. When LinkedIn shows your feed, the window closes by itself and this account turns <b>Connected</b>. The session is saved on this computer, so you don't need to sign in again unless LinkedIn logs you out (for example after a password change or a security check). Peers Leads never sees or stores your password.</p><p>Real actions only happen when Live mode is on in Settings → Safety, and only while this computer is on and Peers Leads is running.</p></div>
             <div className="flex gap-2">
               <button className="btn-secondary" disabled={busy || waiting} onClick={async () => {
-                const r = await run(() => post(`/linkedin-accounts/${a.id}/reconnect`, { open_login: true }))
-                if (r?.message) toast('Sign-in window opened. Sign in to LinkedIn there; it closes by itself when done.', 'info')
+                const remote = isRemote()
+                const r = await run(() => post(`/linkedin-accounts/${a.id}/reconnect`, { open_login: true, remote }))
+                if (!r) return
+                if (r.ok === false) { toast(r.error || 'Could not open the sign-in window', 'error'); return }
+                if (remote) setRemoteView(true)
+                else if (r.message) toast('Sign-in window opened. Sign in to LinkedIn there; it closes by itself when done.', 'info')
                 setWaiting(true)
                 const until = Date.now() + 10 * 60 * 1000
                 const tick = async () => {
                   const fresh = await get(`/linkedin-accounts/${a.id}`).catch(() => null)
-                  if (fresh?.status === 'connected') { setWaiting(false); toast('LinkedIn is connected'); onSaved(fresh); return }
+                  if (fresh?.status === 'connected') { setWaiting(false); setRemoteView(false); toast('LinkedIn is connected'); onSaved(fresh); return }
                   if (Date.now() < until) setTimeout(tick, 4000); else setWaiting(false)
                 }
                 setTimeout(tick, 4000)
               }}><LogIn className="h-4 w-4" />{waiting ? 'Waiting for you to sign in…' : 'Open sign-in window'}</button>
               <button className="btn-secondary" disabled={busy} onClick={async () => { const r = await run(() => post(`/linkedin-accounts/${a.id}/reconnect`)); if (r) { toast(r.ok ? 'Session is signed in' : `Not signed in${r.error ? `: ${r.error}` : ''}`, r.ok ? 'success' : 'error'); onSaved({ ...a, status: r.status }) } }}><RefreshCw className="h-4 w-4" />Check session</button>
             </div>
+            {remoteView && <RemoteSignIn accountId={a.id} onClosed={() => setRemoteView(false)} />}
           </> : <p className="text-slate-500">This account is simulated. It never touches LinkedIn. Acceptances and replies are generated so you can test campaigns, limits and the inbox safely.</p>}
         </div>}
       </div>

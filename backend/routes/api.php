@@ -38,6 +38,8 @@ Route::middleware(['auth:sanctum', \App\Http\Middleware\WorkspaceAccess::class, 
     Route::put('/linkedin-accounts/{account}', [Acc::class, 'update']);
     Route::delete('/linkedin-accounts/{account}', [Acc::class, 'destroy']);
     Route::post('/linkedin-accounts/{account}/reconnect', [Acc::class, 'reconnect']);
+    Route::get('/linkedin-accounts/{account}/remote-frame', [Acc::class, 'remoteFrame']);
+    Route::post('/linkedin-accounts/{account}/remote-input', [Acc::class, 'remoteInput']);
     Route::get('/email-accounts', [Acc::class, 'emailIndex']);
     Route::post('/email-accounts', [Acc::class, 'emailStore']);
     Route::put('/email-accounts/{mailbox}', [Acc::class, 'emailUpdate']);

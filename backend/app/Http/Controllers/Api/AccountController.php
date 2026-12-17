@@ -66,6 +66,9 @@ class AccountController extends Controller
                 @unlink($marker);
                 if (! empty($m['ok'])) {
                     $account->update(['status' => 'connected']);
+                    if ((\Illuminate\Support\Facades\Cache::get('remote-login')['account_id'] ?? null) === $account->id) {
+                        \Illuminate\Support\Facades\Cache::forget('remote-login');
+                    }
                 }
             }
         }
@@ -133,6 +136,51 @@ class AccountController extends Controller
         return ['ok' => true];
     }
 
+    /** Latest picture of the remote sign-in window (see reconnect with remote=1). */
+    public function remoteFrame(LinkedinAccount $account)
+    {
+        $s = $this->remoteSession($account);
+        try {
+            $res = \Illuminate\Support\Facades\Http::timeout(5)->get('http://127.0.0.1:'.BrowserDriver::REMOTE_PORT.'/frame', ['t' => $s['token']]);
+        } catch (\Throwable $e) {
+            // Still starting (first seconds) or already closed: free the slot once it is clearly gone.
+            if (($s['started'] ?? 0) < time() - 30) {
+                \Illuminate\Support\Facades\Cache::forget('remote-login');
+            }
+
+            return response()->json(['message' => 'The sign-in window is starting or has closed.'], 409);
+        }
+        if ($res->status() !== 200) {
+            return response()->noContent();
+        }
+
+        return response($res->body(), 200, ['Content-Type' => 'image/jpeg', 'Cache-Control' => 'no-store']);
+    }
+
+    /** Clicks and key presses for the remote sign-in window, typed by the person themselves. */
+    public function remoteInput(Request $r, LinkedinAccount $account)
+    {
+        $s = $this->remoteSession($account);
+        $events = $r->validate(['events' => 'required|array|max:50', 'events.*.type' => 'required|in:click,wheel,text,key'])['events'];
+        try {
+            \Illuminate\Support\Facades\Http::timeout(10)->withBody(json_encode(array_map(fn ($e) => array_intersect_key($e, array_flip(['type', 'x', 'y', 'dy', 'text', 'key'])), $events)), 'application/json')
+                ->post('http://127.0.0.1:'.BrowserDriver::REMOTE_PORT.'/input?t='.$s['token']);
+        } catch (\Throwable $e) {
+            return response()->json(['message' => 'The sign-in window has closed.'], 409);
+        }
+
+        return ['ok' => true];
+    }
+
+    protected function remoteSession(LinkedinAccount $account): array
+    {
+        abort_unless((int) $account->workspace_id === (int) Ws::id(), 404);
+        $s = \Illuminate\Support\Facades\Cache::get('remote-login');
+        abort_unless($s && $s['account_id'] === $account->id, 409, 'No sign-in window is open for this account.');
+
+        return $s;
+    }
+
     /** Reconnect: simulated accounts reconnect instantly; browser accounts open a sign-in window or check the session. */
     public function reconnect(Request $r, LinkedinAccount $account)
     {
@@ -140,6 +188,20 @@ class AccountController extends Controller
             $account->update(['status' => 'connected']);
 
             return ['ok' => true, 'status' => 'connected'];
+        }
+        if ($r->boolean('open_login') && $r->boolean('remote')) {
+            // Signing in from another computer: run the window hidden here and show it inside the website.
+            $busy = \Illuminate\Support\Facades\Cache::get('remote-login');
+            if ($busy && $busy['account_id'] !== $account->id) {
+                return ['ok' => false, 'status' => $account->status, 'error' => 'Another LinkedIn sign-in is open right now. Finish or close it first (it closes by itself after 10 minutes).'];
+            }
+            if (! $busy) {
+                $token = bin2hex(random_bytes(24));
+                \Illuminate\Support\Facades\Cache::put('remote-login', ['account_id' => $account->id, 'token' => $token, 'started' => time()], now()->addMinutes(11));
+                BrowserDriver::openLogin($account, $token);
+            }
+
+            return ['ok' => true, 'status' => $account->status, 'remote' => true];
         }
         if ($r->boolean('open_login')) {
             BrowserDriver::openLogin($account);

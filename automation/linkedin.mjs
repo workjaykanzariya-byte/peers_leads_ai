@@ -16,6 +16,7 @@
 
 import { chromium } from 'playwright-core'
 import fs from 'node:fs'
+import { startRemoteView } from './remote-view.mjs'
 
 const command = process.argv[2]
 const out = (obj) => { process.stdout.write('\n' + JSON.stringify(obj) + '\n') }
@@ -139,6 +140,12 @@ const publicId = (url) => (String(url || '').match(/linkedin\.com\/in\/([^/?#]+)
 
 const commands = {
   async login(page, p) {
+    // Signing in from another computer: the window runs hidden here and shows inside the Peers Leads website.
+    const stopRemote = p.remote ? await startRemoteView(page, { port: p.remote_port || 8815, token: p.remote_token, width: 1366, height: 860 }) : null
+    try { return await commands.loginWait(page, p) } finally { stopRemote?.() }
+  },
+
+  async loginWait(page, p) {
     await page.goto('https://www.linkedin.com/login', { waitUntil: 'domcontentloaded' })
     // Wait (up to 10 minutes) for the person to finish signing in, then close.
     const until = Date.now() + 10 * 60 * 1000
@@ -710,7 +717,7 @@ const commands = {
   let ctx
   try {
     const p = await readPayload()
-    if (command === 'login') p.headless = false
+    if (command === 'login') p.headless = !!p.remote
     ctx = await launch(p)
     const page = ctx.pages()[0] || await ctx.newPage()
     const res = await commands[command](page, p)

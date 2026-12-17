@@ -57,7 +57,7 @@ export default function ChromeExtension() {
                 <div className="flex gap-2"><input className="input font-mono text-xs" readOnly value={key} onFocus={(e) => e.target.select()} />
                   <button className="btn-secondary" onClick={() => { navigator.clipboard.writeText(key); toast('Copied') }}><Copy className="h-4 w-4" /></button></div>
                 <p className="text-xs text-amber-700">Copy it now. It is shown only once.</p>
-                <p className="text-xs text-slate-500">Peers Leads address for the extension: <code>http://127.0.0.1:8810</code></p>
+                <p className="text-xs text-slate-500">Peers Leads address for the extension: <code>{["127.0.0.1", "localhost"].includes(window.location.hostname) ? "http://127.0.0.1:8810" : window.location.origin}</code></p>
               </div>
             ) : <button className="btn-primary" disabled={busy} onClick={createKey}>Create extension key</button>}
           </div>
