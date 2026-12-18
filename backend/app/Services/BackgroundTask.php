@@ -40,6 +40,13 @@ class BackgroundTask
         static::set($a, ['task' => $task, 'status' => 'running', 'message' => 'Working on LinkedIn…']);
         $file = storage_path('app/task-'.$a->id.'.json');
         file_put_contents($file, json_encode($payload));
+        if (PHP_OS_FAMILY !== 'Windows') {
+            // Linux server: php-fpm's own binary can't run artisan, so use the command-line php.
+            $env = collect(NodeEnv::get())->map(fn ($v, $k) => $k.'='.escapeshellarg($v))->implode(' ');
+            exec('cd '.escapeshellarg(base_path()).' && '.$env.' nohup php artisan leads:browser-task '.escapeshellarg($task).' '.(int) $a->id.' > '.escapeshellarg(storage_path('logs/browser-task.log')).' 2>&1 &');
+
+            return;
+        }
         $php = PHP_BINARY ?: 'php';
         $sets = collect(NodeEnv::get())->map(fn ($v, $k) => 'set "'.$k.'='.$v.'"')->implode(' && ');
         $cmd = 'start "" /B "'.$php.'" artisan leads:browser-task '.$task.' '.$a->id.' > "'.storage_path('logs/browser-task.log').'" 2>&1';

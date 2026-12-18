@@ -15,6 +15,15 @@ class NodeEnv
 {
     public static function get(): array
     {
+        if (PHP_OS_FAMILY !== 'Windows') {
+            // Linux server: Chrome needs a writable HOME; everything else comes from the system.
+            $home = base_path('../automation/.home');
+            if (! is_dir($home)) {
+                @mkdir($home, 0775, true);
+            }
+
+            return ['HOME' => $home, 'PATH' => '/usr/local/bin:/usr/bin:/bin', 'LANG' => 'C.UTF-8'];
+        }
         $g = fn (string $k) => getenv($k) ?: ($_SERVER[$k] ?? $_ENV[$k] ?? null);
         $sysRoot = $g('SystemRoot') ?: $g('SYSTEMROOT') ?: $g('windir') ?: 'C:\\Windows';
         $drive = $g('SystemDrive') ?: substr($sysRoot, 0, 2);

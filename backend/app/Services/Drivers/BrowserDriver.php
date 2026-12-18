@@ -242,6 +242,13 @@ class BrowserDriver implements LinkedinDriver
         // With a remote token the window runs hidden on this PC and is shown inside the website (see automation/remote-view.mjs).
         $payload = base64_encode(json_encode(['session_dir' => $dir, 'headless' => false]
             + ($remoteToken ? ['remote' => true, 'remote_token' => $remoteToken, 'remote_port' => static::REMOTE_PORT] : [])));
+        if (PHP_OS_FAMILY !== 'Windows') {
+            // Linux server: there is no screen, so the window always runs hidden and is shown inside the website.
+            $env = collect(NodeEnv::get())->map(fn ($v, $k) => $k.'='.escapeshellarg($v))->implode(' ');
+            exec('cd '.escapeshellarg(base_path('../automation')).' && '.$env.' nohup node '.escapeshellarg(static::script()).' login '.escapeshellarg($payload).' > '.escapeshellarg(storage_path('logs/login-window.log')).' 2>&1 &');
+
+            return;
+        }
         // Set the full Windows environment first (see NodeEnv), then start node detached.
         $sets = collect(NodeEnv::get())->map(fn ($v, $k) => 'set "'.$k.'='.$v.'"')->implode(' && ');
         $cmd = 'start "" /B node "'.static::script().'" login '.$payload;

@@ -189,7 +189,7 @@ class AccountController extends Controller
 
             return ['ok' => true, 'status' => 'connected'];
         }
-        if ($r->boolean('open_login') && $r->boolean('remote')) {
+        if ($r->boolean('open_login') && ($r->boolean('remote') || PHP_OS_FAMILY !== 'Windows')) {
             // Signing in from another computer: run the window hidden here and show it inside the website.
             $busy = \Illuminate\Support\Facades\Cache::get('remote-login');
             if ($busy && $busy['account_id'] !== $account->id) {
