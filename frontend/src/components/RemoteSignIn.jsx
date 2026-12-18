@@ -49,15 +49,26 @@ export default function RemoteSignIn({ accountId, onClosed }) {
       post(`/linkedin-accounts/${accountId}/remote-input`, { events }).catch(() => {})
     }, 120)
     box.current?.focus()
-    return () => { stop = true; clearInterval(flush); if (last) URL.revokeObjectURL(last) }
+    // Catch typing anywhere on the page while this view is open, whatever has the focus.
+    const onKey = (ev) => {
+      if (ev.ctrlKey || ev.metaKey || ev.altKey) return
+      if (KEYS.includes(ev.key)) { ev.preventDefault(); ev.stopPropagation(); sendRef.current({ type: 'key', key: ev.key }) }
+      else if (ev.key.length === 1) { ev.preventDefault(); ev.stopPropagation(); sendRef.current({ type: 'text', text: ev.key }) }
+    }
+    const onPaste = (ev) => { ev.preventDefault(); sendRef.current({ type: 'text', text: ev.clipboardData?.getData('text') || '' }) }
+    window.addEventListener('keydown', onKey, true)
+    window.addEventListener('paste', onPaste, true)
+    return () => { stop = true; clearInterval(flush); if (last) URL.revokeObjectURL(last); window.removeEventListener('keydown', onKey, true); window.removeEventListener('paste', onPaste, true) }
   }, [accountId])
 
+  const sendRef = useRef(null)
   const send = (e) => {
     const q = queue.current
     const prev = q[q.length - 1]
     if (e.type === 'text' && prev?.type === 'text') prev.text += e.text
     else q.push(e)
   }
+  sendRef.current = send
   const point = (ev) => {
     const r = ev.currentTarget.getBoundingClientRect()
     return { x: Math.round(((ev.clientX - r.left) / r.width) * W), y: Math.round(((ev.clientY - r.top) / r.height) * H) }
@@ -70,7 +81,7 @@ export default function RemoteSignIn({ accountId, onClosed }) {
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3 text-white">
         <div>
           <div className="text-base font-semibold">Sign in to LinkedIn</div>
-          <div className="text-xs text-slate-300">Click into the page below and type your email, password and any code yourself. When LinkedIn shows your feed, this closes by itself and the account turns Connected.</div>
+          <div className="text-xs text-slate-300">Click the email box in the page below, wait a second, then type. Do the same for the password. Type any code LinkedIn asks for the same way. When LinkedIn shows your feed, this closes by itself and the account turns Connected.</div>
         </div>
         <button className="btn-secondary" onClick={close}>Close</button>
       </div>
@@ -82,12 +93,6 @@ export default function RemoteSignIn({ accountId, onClosed }) {
           style={{ aspectRatio: `${W} / ${H}`, width: `min(100%, calc((100vh - 110px) * ${W / H}))` }}
           onClick={(ev) => { box.current?.focus(); send({ type: 'click', ...point(ev) }) }}
           onWheel={(ev) => send({ type: 'wheel', ...point(ev), dy: Math.round(ev.deltaY) })}
-          onKeyDown={(ev) => {
-            if (ev.ctrlKey || ev.metaKey) return // let paste (Ctrl+V) reach onPaste
-            if (KEYS.includes(ev.key)) { ev.preventDefault(); ev.stopPropagation(); send({ type: 'key', key: ev.key }) }
-            else if (ev.key.length === 1) { ev.preventDefault(); send({ type: 'text', text: ev.key }) }
-          }}
-          onPaste={(ev) => { ev.preventDefault(); send({ type: 'text', text: ev.clipboardData.getData('text') }) }}
         >
           {src && <img src={src} alt="LinkedIn sign-in" className="h-full w-full select-none" draggable={false} />}
           {note && <div className="absolute inset-0 flex items-center justify-center bg-white/80 p-4 text-center text-sm text-slate-600">{note}</div>}

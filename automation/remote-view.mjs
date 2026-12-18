@@ -70,6 +70,8 @@ export async function startRemoteView(page, { port, token, width, height }) {
         for await (const c of req) { body += c; if (body.length > 10000) break }
         const events = [].concat(JSON.parse(body || '[]')).slice(0, 50)
         for (const e of events) await input(e)
+        // Activity log without any typed text (passwords are never written anywhere).
+        process.stderr.write(`${new Date().toISOString()} input ${events.map((e) => e.type === 'text' ? `text(${String(e.text || '').length})` : e.type === 'click' ? `click(${e.x},${e.y})` : `${e.type}${e.key ? `(${e.key})` : ''}`).join(' ')}\n`)
         frameAt = 0 // show the result of the click or typing straight away
         res.writeHead(200, { 'Content-Type': 'application/json' })
         return res.end('{"ok":true}')
