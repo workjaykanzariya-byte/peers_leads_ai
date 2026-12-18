@@ -1,6 +1,7 @@
-# Deploys the Peers Leads and Peers AI web pages to the live server when main changes.
-# Only the built web pages (frontend/dist, peers-ai/frontend/dist) are copied.
-# The APIs and the LinkedIn automation run on the office PC and are not touched by this workflow.
+# Deploys Peers Leads and Peers AI to the live server when main changes:
+# the built web pages, the two Laravel backends and the LinkedIn automation.
+# The backends are uploaded to /srv/peers-staging and installed by /usr/local/sbin/peers-deploy-backend,
+# which keeps the server's .env files, storage, LinkedIn sessions and data untouched.
 name: Deploy live site
 
 on:
@@ -9,6 +10,9 @@ on:
     paths:
       - 'frontend/**'
       - 'peers-ai/frontend/**'
+      - 'backend/**'
+      - 'automation/**'
+      - 'peers-ai/backend/**'
       - '.github/workflows/deploy-live.yml'
   workflow_dispatch:
 
@@ -60,8 +64,18 @@ jobs:
           rsync -rz --chmod=D755,F644 peers-ai/frontend/dist/index.html $SERVER:/var/www/peers/peers-ai/frontend/dist/
           rsync -rz --delete --chmod=D755,F644 peers-ai/frontend/dist/ $SERVER:/var/www/peers/peers-ai/frontend/dist/
 
+      - name: Upload and install the backends
+        run: |
+          EX="--exclude=/.env --exclude=/storage/ --exclude=/vendor/ --exclude=/node_modules/ --exclude=/sessions/"
+          rsync -rlz --delete $EX backend/ $SERVER:/srv/peers-staging/backend/
+          rsync -rlz --delete $EX peers-ai/backend/ $SERVER:/srv/peers-staging/peers-ai-backend/
+          rsync -rlz --delete $EX automation/ $SERVER:/srv/peers-staging/automation/
+          ssh $SERVER sudo -n /usr/local/sbin/peers-deploy-backend
+
       - name: Check the live sites
         run: |
           for u in https://leads.peersglobal.com/ https://ai.leads.peersglobal.com/; do
             code=$(curl -s -o /dev/null -w '%{http_code}' "$u"); echo "$u $code"; test "$code" = 200
           done
+          code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Accept: application/json' https://leads.peersglobal.com/api/setup-status); echo "leads api $code"; test "$code" = 200
+          code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Accept: application/json' https://ai.leads.peersglobal.com/api/me); echo "ai api $code"; test "$code" = 401
