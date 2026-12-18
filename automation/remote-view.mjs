@@ -18,10 +18,21 @@ const SPECIAL = {
 export async function startRemoteView(page, { port, token, width, height }) {
   const cdp = await page.context().newCDPSession(page)
   let frame = null
+  let frameAt = 0
   cdp.on('Page.screencastFrame', async (f) => {
     frame = Buffer.from(f.data, 'base64')
+    frameAt = Date.now()
     try { await cdp.send('Page.screencastFrameAck', { sessionId: f.sessionId }) } catch { /* page closing */ }
   })
+  // On a slow machine the live stream can stall: take a plain picture when no fresh one arrived.
+  const snapshot = async () => {
+    if (Date.now() - frameAt < 1500) return
+    try {
+      const shot = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 60 })
+      frame = Buffer.from(shot.data, 'base64')
+      frameAt = Date.now()
+    } catch { /* page still loading */ }
+  }
   await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 60, maxWidth: width, maxHeight: height, everyNthFrame: 1 })
 
   const input = async (e) => {
@@ -49,6 +60,7 @@ export async function startRemoteView(page, { port, token, width, height }) {
     if (url.searchParams.get('t') !== token) { res.writeHead(403); return res.end() }
     try {
       if (req.method === 'GET' && url.pathname === '/frame') {
+        await snapshot()
         if (!frame) { res.writeHead(204); return res.end() }
         res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store' })
         return res.end(frame)
@@ -58,6 +70,7 @@ export async function startRemoteView(page, { port, token, width, height }) {
         for await (const c of req) { body += c; if (body.length > 10000) break }
         const events = [].concat(JSON.parse(body || '[]')).slice(0, 50)
         for (const e of events) await input(e)
+        frameAt = 0 // show the result of the click or typing straight away
         res.writeHead(200, { 'Content-Type': 'application/json' })
         return res.end('{"ok":true}')
       }

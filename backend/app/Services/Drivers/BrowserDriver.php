@@ -232,6 +232,15 @@ class BrowserDriver implements LinkedinDriver
         return $this->run($a, 'invite', ['url' => $url, 'note' => $note, 'dry_run' => true]);
     }
 
+    /** Stops any open sign-in window (Linux server; on Windows the person closes the window). */
+    public static function closeLogin(): void
+    {
+        if (PHP_OS_FAMILY !== 'Windows') {
+            exec('pkill -TERM -f "automation/linkedin.mjs login" 2>/dev/null');
+            usleep(1500000);
+        }
+    }
+
     /** Opens a visible browser window so the user can sign in to LinkedIn themselves. */
     public static function openLogin(LinkedinAccount $a, ?string $remoteToken = null): void
     {
@@ -243,6 +252,7 @@ class BrowserDriver implements LinkedinDriver
         $payload = base64_encode(json_encode(['session_dir' => $dir, 'headless' => false]
             + ($remoteToken ? ['remote' => true, 'remote_token' => $remoteToken, 'remote_port' => static::REMOTE_PORT] : [])));
         if (PHP_OS_FAMILY !== 'Windows') {
+            static::closeLogin(); // a leftover sign-in window would hold the port and memory
             // Linux server: there is no screen, so the window always runs hidden and is shown inside the website.
             $env = collect(NodeEnv::get())->map(fn ($v, $k) => $k.'='.escapeshellarg($v))->implode(' ');
             exec('cd '.escapeshellarg(base_path('../automation')).' && '.$env.' nohup node '.escapeshellarg(static::script()).' login '.escapeshellarg($payload).' > '.escapeshellarg(storage_path('logs/login-window.log')).' 2>&1 &');

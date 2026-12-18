@@ -141,10 +141,10 @@ class AccountController extends Controller
     {
         $s = $this->remoteSession($account);
         try {
-            $res = \Illuminate\Support\Facades\Http::timeout(5)->get('http://127.0.0.1:'.BrowserDriver::REMOTE_PORT.'/frame', ['t' => $s['token']]);
+            $res = \Illuminate\Support\Facades\Http::timeout(20)->get('http://127.0.0.1:'.BrowserDriver::REMOTE_PORT.'/frame', ['t' => $s['token']]);
         } catch (\Throwable $e) {
             // Still starting (first seconds) or already closed: free the slot once it is clearly gone.
-            if (($s['started'] ?? 0) < time() - 30) {
+            if (($s['started'] ?? 0) < time() - 180) {
                 \Illuminate\Support\Facades\Cache::forget('remote-login');
             }
 
@@ -172,6 +172,19 @@ class AccountController extends Controller
         return ['ok' => true];
     }
 
+    /** Close button: stop the sign-in window so it doesn't hold the server's memory. */
+    public function remoteClose(LinkedinAccount $account)
+    {
+        abort_unless((int) $account->workspace_id === (int) Ws::id(), 404);
+        $s = \Illuminate\Support\Facades\Cache::get('remote-login');
+        if ($s && $s['account_id'] === $account->id) {
+            BrowserDriver::closeLogin();
+            \Illuminate\Support\Facades\Cache::forget('remote-login');
+        }
+
+        return ['ok' => true];
+    }
+
     protected function remoteSession(LinkedinAccount $account): array
     {
         abort_unless((int) $account->workspace_id === (int) Ws::id(), 404);
@@ -191,9 +204,12 @@ class AccountController extends Controller
         }
         if ($r->boolean('open_login') && ($r->boolean('remote') || PHP_OS_FAMILY !== 'Windows')) {
             // Signing in from another computer: run the window hidden here and show it inside the website.
+            // Only one sign-in window at a time: a new one closes the previous one.
             $busy = \Illuminate\Support\Facades\Cache::get('remote-login');
             if ($busy && $busy['account_id'] !== $account->id) {
-                return ['ok' => false, 'status' => $account->status, 'error' => 'Another LinkedIn sign-in is open right now. Finish or close it first (it closes by itself after 10 minutes).'];
+                BrowserDriver::closeLogin();
+                \Illuminate\Support\Facades\Cache::forget('remote-login');
+                $busy = null;
             }
             if (! $busy) {
                 $token = bin2hex(random_bytes(24));

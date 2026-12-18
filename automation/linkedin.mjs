@@ -40,6 +40,8 @@ async function launch(p) {
     locale: 'en-US',
     args: ['--disable-blink-features=AutomationControlled'],
   }
+  // Small Linux server (1 GB): keep Chrome light.
+  if (process.platform === 'linux') opts.args.push('--disable-dev-shm-usage', '--disable-gpu', '--renderer-process-limit=2', '--disable-extensions', '--no-first-run')
   try {
     return await chromium.launchPersistentContext(p.session_dir, { ...opts, channel: 'chrome' })
   } catch (e) {

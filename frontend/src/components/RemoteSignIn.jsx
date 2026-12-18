@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { api, post } from '../lib/api'
 
-// True when Peers Leads is opened from another computer (the live site), not on the office PC itself.
+// True when Peers Leads is opened on the live site (the sign-in window then runs on the server).
 export const isRemote = () => !['127.0.0.1', 'localhost'].includes(window.location.hostname)
 
 const W = 1366
@@ -21,6 +22,7 @@ export default function RemoteSignIn({ accountId, onClosed }) {
   useEffect(() => {
     let stop = false
     let last = null
+    const t0 = Date.now()
     const loop = async () => {
       while (!stop) {
         try {
@@ -33,6 +35,8 @@ export default function RemoteSignIn({ accountId, onClosed }) {
             last = url
           } else if (res.status === 409 && last) {
             setNote('The sign-in window has closed.')
+          } else if (!last) {
+            setNote(`Starting the LinkedIn sign-in window… ${Math.round((Date.now() - t0) / 1000)} s (this can take up to a minute)`)
           }
         } catch { /* keep trying */ }
         await new Promise((r) => setTimeout(r, 400))
@@ -59,27 +63,37 @@ export default function RemoteSignIn({ accountId, onClosed }) {
     return { x: Math.round(((ev.clientX - r.left) / r.width) * W), y: Math.round(((ev.clientY - r.top) / r.height) * H) }
   }
 
-  return (
-    <div className="space-y-2">
-      <p className="text-xs text-slate-500">This is LinkedIn's sign-in page, running on the office PC. Click into it and type your email, password and any code yourself. When LinkedIn shows your feed, it closes by itself and the account turns Connected.</p>
-      <div
-        ref={box}
-        tabIndex={0}
-        className="relative w-full cursor-default overflow-hidden rounded-xl border border-slate-200 bg-slate-50 outline-none focus:ring-2 focus:ring-blue-500 dark:border-ink-700"
-        style={{ aspectRatio: `${W} / ${H}` }}
-        onClick={(ev) => { box.current?.focus(); send({ type: 'click', ...point(ev) }) }}
-        onWheel={(ev) => send({ type: 'wheel', ...point(ev), dy: Math.round(ev.deltaY) })}
-        onKeyDown={(ev) => {
-          if (ev.ctrlKey || ev.metaKey) return // let paste (Ctrl+V) reach onPaste
-          if (KEYS.includes(ev.key)) { ev.preventDefault(); ev.stopPropagation(); send({ type: 'key', key: ev.key }) }
-          else if (ev.key.length === 1) { ev.preventDefault(); send({ type: 'text', text: ev.key }) }
-        }}
-        onPaste={(ev) => { ev.preventDefault(); send({ type: 'text', text: ev.clipboardData.getData('text') }) }}
-      >
-        {src && <img src={src} alt="LinkedIn sign-in" className="h-full w-full select-none" draggable={false} />}
-        {note && <div className="absolute inset-0 flex items-center justify-center p-4 text-center text-sm text-slate-500">{note}</div>}
+  const close = () => { post(`/linkedin-accounts/${accountId}/remote-close`).catch(() => {}); onClosed?.() }
+
+  return createPortal(
+    <div className="fixed inset-0 z-[70] flex flex-col bg-ink-950/90 p-3 sm:p-5">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3 text-white">
+        <div>
+          <div className="text-base font-semibold">Sign in to LinkedIn</div>
+          <div className="text-xs text-slate-300">Click into the page below and type your email, password and any code yourself. When LinkedIn shows your feed, this closes by itself and the account turns Connected.</div>
+        </div>
+        <button className="btn-secondary" onClick={close}>Close</button>
       </div>
-      <div className="flex justify-end"><button className="btn-secondary" onClick={onClosed}>Close</button></div>
-    </div>
+      <div className="flex min-h-0 flex-1 items-center justify-center">
+        <div
+          ref={box}
+          tabIndex={0}
+          className="relative cursor-default overflow-hidden rounded-xl bg-white shadow-2xl outline-none focus:ring-2 focus:ring-blue-500"
+          style={{ aspectRatio: `${W} / ${H}`, width: `min(100%, calc((100vh - 110px) * ${W / H}))` }}
+          onClick={(ev) => { box.current?.focus(); send({ type: 'click', ...point(ev) }) }}
+          onWheel={(ev) => send({ type: 'wheel', ...point(ev), dy: Math.round(ev.deltaY) })}
+          onKeyDown={(ev) => {
+            if (ev.ctrlKey || ev.metaKey) return // let paste (Ctrl+V) reach onPaste
+            if (KEYS.includes(ev.key)) { ev.preventDefault(); ev.stopPropagation(); send({ type: 'key', key: ev.key }) }
+            else if (ev.key.length === 1) { ev.preventDefault(); send({ type: 'text', text: ev.key }) }
+          }}
+          onPaste={(ev) => { ev.preventDefault(); send({ type: 'text', text: ev.clipboardData.getData('text') }) }}
+        >
+          {src && <img src={src} alt="LinkedIn sign-in" className="h-full w-full select-none" draggable={false} />}
+          {note && <div className="absolute inset-0 flex items-center justify-center bg-white/80 p-4 text-center text-sm text-slate-600">{note}</div>}
+        </div>
+      </div>
+    </div>,
+    document.body,
   )
 }
