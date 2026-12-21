@@ -161,8 +161,25 @@ const localListener = ({ call, hint, pauseMs, onStart, onText, onNothing = () =>
 const readBody = (req) => new Promise((ok) => { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => ok(Object.fromEntries(new URLSearchParams(b)))) })
 
 // 1. Provider asks what to do when the call is answered: stream the audio to us.
+// Web pages that may use this PC's Phone Helper: the live Peers AI site and this PC's own app. Any other website is refused,
+// so a random page open in the browser cannot dial from this phone.
+const PAGES = ['https://ai.leads.peersglobal.com', 'http://127.0.0.1:5181', 'http://localhost:5181']
+const pageOk = (origin) => !origin || PAGES.includes(origin)
+
 const server = http.createServer(async (req, res) => {
   const [, kind, provider, uid] = req.url.split('?')[0].split('/')
+  const origin = req.headers.origin
+  if (!pageOk(origin)) { res.writeHead(403); res.end(''); return }
+  if (origin) {
+    res.setHeader('Access-Control-Allow-Origin', origin)
+    res.setHeader('Vary', 'Origin')
+    res.setHeader('Access-Control-Allow-Private-Network', 'true') // Chrome asks this before a website may talk to this PC
+  }
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, { 'Access-Control-Allow-Methods': 'POST, GET', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Max-Age': '600' })
+    res.end()
+    return
+  }
   const host = req.headers['x-forwarded-host'] || req.headers.host
   if (kind === 'phonelink') {
     // Dial or hang up on this PC's Phone Link. Only for requests from this PC.
@@ -213,7 +230,7 @@ const server = http.createServer(async (req, res) => {
 })
 
 // 2. Live audio both ways.
-const wss = new WebSocketServer({ server, path: undefined })
+const wss = new WebSocketServer({ server, path: undefined, verifyClient: ({ origin }) => pageOk(origin) })
 wss.on('connection', (tw, req) => {
   const [, , , uidFromUrl] = req.url.split('/')
   let streamSid = null, call = null, dg = null, buffer = '', timer = null, speaking = false, busy = false, waitHello = false, endReason = 'user_hangup'

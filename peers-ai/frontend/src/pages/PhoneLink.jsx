@@ -28,7 +28,7 @@ function SetupGuide() {
   const check = async (fix) => {
     setBusy(true)
     try {
-      const r = await fetch(`/voice-local/phonelink/${fix ? 'fix' : 'check'}`, { method: 'POST' })
+      const r = await fetch(`${helper}/phonelink/${fix ? 'fix' : 'check'}`, { method: 'POST' })
       setSt(r.ok ? await r.json() : { offline: true })
     } catch { setSt({ offline: true }) } finally { setBusy(false) }
   }
@@ -91,8 +91,11 @@ const dec = (u) => {
 }
 const b64 = (bytes) => btoa(String.fromCharCode(...bytes))
 const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0))
-const voiceUrl = (uid) => (import.meta.env.VITE_VOICE_WS || `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/voice-stream`) + `/phonelink/${uid}`
-const phone = (action, number) => fetch(`/voice-local/phonelink/${action}${number ? `?number=${encodeURIComponent(number)}` : ''}`, { method: 'POST' }).then((r) => r.text()).catch(() => 'error')
+// On the live website the page talks straight to the Phone Helper on this computer (port 8812); on this PC's own app it goes through the app.
+const onLiveSite = !['127.0.0.1', 'localhost'].includes(location.hostname)
+const helper = onLiveSite ? 'http://127.0.0.1:8812' : '/voice-local'
+const voiceUrl = (uid) => (import.meta.env.VITE_VOICE_WS || (onLiveSite ? 'ws://127.0.0.1:8812/stream' : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/voice-stream`)) + `/phonelink/${uid}`
+const phone = (action, number) => fetch(`${helper}/phonelink/${action}${number ? `?number=${encodeURIComponent(number)}` : ''}`, { method: 'POST' }).then((r) => r.text()).catch(() => 'error')
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 const parseList = (text) => text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => {
   const num = (l.match(/\+?\d[\d\s-]{8,}\d/) || [''])[0].replace(/[\s-]/g, '')
