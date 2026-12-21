@@ -228,6 +228,7 @@ export default function AgentEditor() {
             <div className="mb-2 text-sm font-semibold">Welcome message</div>
             <Segmented value={a.welcome_mode} onChange={(v) => change({ welcome_mode: v })} options={[{ value: 'ai_first', label: 'Agent says this first' }, { value: 'ai_dynamic', label: 'Agent opens in its own words' }, { value: 'user_first', label: 'Wait for the caller' }]} />
             {a.welcome_mode === 'ai_first' && <textarea className="input mt-3" rows={2} value={a.welcome_message || ''} onChange={(e) => change({ welcome_message: e.target.value })} placeholder="Hi, this is Maya from {{company}}. How can I help?" />}
+            {a.language === 'multi' && <StartLanguage a={a} change={change} />}
             <div className="mt-3 max-w-xs"><Slider label="Pause before speaking" min={0} max={5000} step={100} value={a.pause_ms || 0} onChange={(v) => change({ pause_ms: v })} fmt={(v) => `${(v / 1000).toFixed(1)}s`} /></div>
           </div>
         </div>
@@ -365,6 +366,34 @@ export default function AgentEditor() {
         onSave={(f) => { const list = [...(a.functions || [])]; fnModal.i < 0 ? list.push(f) : (list[fnModal.i] = f); change({ functions: list }); setFnModal(null) }} />
       <FieldModal state={fieldModal} onClose={() => setFieldModal(null)}
         onSave={(f) => { const list = [...(a.post_call || [])]; fieldModal.i < 0 ? list.push(f) : (list[fieldModal.i] = f); change({ post_call: list }); setFieldModal(null) }} />
+    </div>
+  )
+}
+
+// Multilingual agents: which language the call starts in, with the opening line written in that language.
+const START_LANGS = [['', 'English'], ['hi-IN', 'Hindi'], ['gu-IN', 'Gujarati']]
+const START_LINES = {
+  'hi-IN': 'नमस्ते {{first_name}}, मैं पीयर्स ग्लोबल से {{agent_name}}, एक एआई जीनी। क्या आपके पास मुझसे बात करने के लिए दो मिनट हैं?',
+  'gu-IN': 'નમસ્તે {{first_name}}, હું પીયર્સ ગ્લોબલ તરફથી {{agent_name}}, એક એઆઈ જીની. શું તમારી પાસે મારી સાથે વાત કરવા માટે બે મિનિટ છે?',
+}
+function StartLanguage({ a, change }) {
+  const st = a.settings || {}
+  const lang = st.start_language || ''
+  const lines = st.welcome_by_language || {}
+  const pick = (v) => change({ settings: { ...st, start_language: v || null, welcome_by_language: v && !lines[v] ? { ...lines, [v]: START_LINES[v] } : lines } })
+  return (
+    <div className="mt-3 border-t border-slate-100 pt-3 dark:border-ink-800">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-sm font-semibold">Start the call in</span>
+        <select aria-label="Start the call in" className="input h-9 w-40 py-1 text-sm" value={lang} onChange={(e) => pick(e.target.value)}>
+          {START_LANGS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+        </select>
+        <span className="text-xs text-slate-500">The agent still changes language when the caller speaks or asks for another one.</span>
+      </div>
+      {lang && a.welcome_mode === 'ai_first' && <>
+        <div className="mt-3 text-xs font-medium text-slate-500">Opening line in {START_LANGS.find(([v]) => v === lang)?.[1]}</div>
+        <textarea className="input mt-1" rows={2} value={lines[lang] ?? ''} onChange={(e) => change({ settings: { ...st, welcome_by_language: { ...lines, [lang]: e.target.value } } })} placeholder={START_LINES[lang]} />
+      </>}
     </div>
   )
 }

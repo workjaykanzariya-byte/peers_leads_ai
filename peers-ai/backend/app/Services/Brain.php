@@ -46,7 +46,11 @@ class Brain
             return static::clean($r['text']) ?: 'Hello, how can I help you today?';
         }
 
-        return preg_replace('/\s+([,.!?])/u', '$1', static::fill($agent->welcome_message, static::vars($agent, $call))); // "Hi , this is" when the name is not known
+        // Settings: start the call in Hindi or Gujarati with the opening line written for that language.
+        $start = static::startLanguage($agent);
+        $text = $start ? trim((string) ($agent->settings['welcome_by_language'][$start] ?? '')) : '';
+
+        return preg_replace('/\s+([,.!?।])/u', '$1', static::fill($text ?: $agent->welcome_message, static::vars($agent, $call))); // "Hi , this is" when the name is not known
     }
 
     /** Settings > Models: a provider named "Sarvam" (or the agent's own choice) answers callers who speak Hindi, Gujarati, etc. */
@@ -148,13 +152,21 @@ class Brain
      * Agents with settings.keep_language stay in one language: the one the caller asked for, else the one they clearly speak.
      * @return array{code:string, asked:bool}|null
      */
+    /** The language a multilingual agent starts the call in (settings.start_language), or null for English. */
+    public static function startLanguage(Agent $agent): ?string
+    {
+        $l = $agent->settings['start_language'] ?? null;
+
+        return $agent->language === 'multi' && in_array($l, ['hi-IN', 'gu-IN'], true) ? $l : null;
+    }
+
     public static function keptLanguage(Agent $agent, Call $call, string $userText = ''): ?array
     {
         if (empty($agent->settings['keep_language']) || $agent->language !== 'multi') {
             return null;
         }
         $names = ['gu-IN' => 'gujarati|gujrati|gujarathi|gujrathi|gujarat?i|गुजराती|गुजरादी|गुजरती|गुजराथी|गुज्राती|ગુજરાતી|ગુજરાતિ|ગુજરાથી', 'hi-IN' => 'hindi|हिंदी|हिन्दी|हिंदि|હિન્દી|હિંદી', 'en-IN' => 'english|इंग्लिश|अंग्रेज़ी|अंग्रेजी|इंगलिश|ઇંગ્લિશ|ઈંગ્લિશ|ઇંગ્લીશ|ઈંગ્લીશ|અંગ્રેજી'];
-        $now = null;
+        $now = static::startLanguage($agent); // the call starts in this language until the caller speaks or asks for another
         $asked = false;
         $english = 0;
         foreach ([...collect($call->transcript ?? [])->where('role', 'user')->pluck('text')->all(), $userText] as $t) {
