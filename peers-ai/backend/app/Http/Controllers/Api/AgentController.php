@@ -109,7 +109,7 @@ class AgentController extends Controller
     {
         $d = $r->validate([
             'name' => 'sometimes|string|max:120', 'channel' => 'sometimes|in:voice,chat', 'engine' => 'sometimes|in:single_prompt,flow',
-            'prompt' => 'sometimes|nullable|string|max:60000', 'flow' => 'sometimes|nullable|array',
+            'prompt' => 'sometimes|nullable|string', 'flow' => 'sometimes|nullable|array',
             'welcome_mode' => 'sometimes|in:ai_first,ai_dynamic,user_first', 'welcome_message' => 'sometimes|nullable|string|max:2000',
             'pause_ms' => 'sometimes|integer|min:0|max:10000', 'llm' => 'sometimes|array', 'voice' => 'sometimes|array',
             'language' => 'sometimes|string|max:20', 'timezone' => 'sometimes|timezone', 'handbook' => 'sometimes|array',
@@ -188,6 +188,8 @@ class AgentController extends Controller
     public function improve(Request $r, Agent $agent)
     {
         $ask = $r->validate(['instruction' => 'required|string|max:2000'])['instruction'];
+        // The small AI on this PC reads only part of a long text, and would hand back a shortened script.
+        abort_if(mb_strlen((string) $agent->prompt) > 18000, 422, 'These instructions are too long for Edit with AI. Please edit the text directly in the box.');
         $res = Llm::chat([
             ['role' => 'system', 'content' => 'You edit instructions for AI phone agents. Return only the full new instructions in markdown, nothing else.'],
             ['role' => 'user', 'content' => "Current instructions:\n{$agent->prompt}\n\nChange requested: $ask"],

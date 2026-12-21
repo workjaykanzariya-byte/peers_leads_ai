@@ -18,17 +18,24 @@ class CallController extends Controller
     /** Start a web call or a chat with an agent. */
     public function start(Request $r)
     {
-        $d = $r->validate(['agent_id' => 'required|integer', 'channel' => 'nullable|in:web_call,chat,phone_link', 'variables' => 'nullable|array', 'contact_id' => 'nullable|integer', 'test' => 'nullable|boolean', 'number' => 'nullable|string|max:20']);
+        $d = $r->validate(['agent_id' => 'required|integer', 'channel' => 'nullable|in:web_call,chat,phone_link', 'variables' => 'nullable|array', 'contact_id' => 'nullable|integer', 'test' => 'nullable|boolean', 'number' => 'nullable|string|max:20', 'campaign_id' => 'nullable|integer']);
         if (($d['channel'] ?? null) === 'phone_link') {
             // A real phone call on the user's own mobile, connected through Phone Link on this PC.
             // The voice service picks it up by its uid and sends the welcome line itself.
             $agent = Agent::where('workspace_id', Ws::id())->findOrFail($d['agent_id']);
+            abort_unless(\App\Services\RemoteSpeech::awake($agent), 503, 'Modal is waking up for this agent. Please wait about 2 minutes, then press Call again.');
             $num = preg_replace('/[^0-9+]/', '', (string) ($d['number'] ?? ''));
+            // Agents on Modal mark people who ask not to be called (see Analyzer): do not dial them again.
+            abort_if($num && \App\Services\RemoteSpeech::for($agent) && ($agent->settings['security']['dnc'] ?? true)
+                && Contact::where('workspace_id', $agent->workspace_id)->where('do_not_call', true)->where('phone', 'like', '%'.substr($num, -10))->exists(),
+                422, 'This person asked not to be called. To allow calls again, change it in Contacts.');
             $call = Call::create([
                 'uid' => 'call_'.Str::lower(Str::random(28)), 'workspace_id' => $agent->workspace_id, 'agent_id' => $agent->id, 'agent_version' => $agent->version,
                 'channel' => 'phone_call', 'direction' => 'outbound', 'status' => 'registered', 'to_number' => $num ?: null,
                 'variables' => array_merge($d['variables'] ?? [], ['via' => 'phone_link']), 'is_test' => $d['test'] ?? false, 'transcript' => [],
                 'contact_id' => $num ? Contact::where('workspace_id', $agent->workspace_id)->where('phone', 'like', '%'.substr($num, -10))->value('id') : null,
+                // a call made by a campaign (see CampaignController::next), so its result lands in the campaign report
+                'campaign_id' => ! empty($d['campaign_id']) ? \App\Models\Campaign::where('workspace_id', $agent->workspace_id)->whereKey($d['campaign_id'])->value('id') : null,
             ]);
 
             return ['call' => $call->only('uid', 'channel', 'status')];
@@ -74,6 +81,8 @@ class CallController extends Controller
         return [
             'reply' => $res['text'] ?: ($res['error'] ? 'Sorry, I had a problem answering. Could you say that again?' : ''),
             'actions' => $res['actions'], 'end' => $end ? $end['type'] : null, 'latency_ms' => $res['latency_ms'], 'error' => $res['error'],
+            // the caller asked for this language: the voice service listens for it only
+            'listen' => ($l = Brain::keptLanguage($agent, $call)) && $l['asked'] ? substr($l['code'], 0, 2) : null,
         ];
     }
 
@@ -119,6 +128,9 @@ class CallController extends Controller
         }
         if ($r->filled('sentiment')) {
             $q->where('analysis->sentiment', $r->sentiment);
+        }
+        if ($r->filled('lead')) {
+            $q->where('analysis->custom->lead_status', $r->lead);
         }
         if ($r->filled('successful')) {
             $q->whereRaw("(analysis->>'successful') = ?", [$r->successful === 'yes' ? 'true' : 'false']);

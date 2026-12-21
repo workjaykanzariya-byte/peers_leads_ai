@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
-  ArrowLeft, Check, ChevronDown, Copy, Cpu, History as HistoryIcon, Mic2, Plus, Rocket, Sparkles, Trash2, Wrench, BookOpen, BookMarked, AudioLines, FileAudio, PhoneCall, Shield, ClipboardList, Brain, Webhook, Clock, Volume2, Network,
+  ArrowLeft, Check, ChevronDown, Copy, Cpu, History as HistoryIcon, Mic2, Plus, Rocket, Sparkles, Trash2, Wrench, BookOpen, BookMarked, AudioLines, FileAudio, PhoneCall, Shield, ClipboardList, Brain, Webhook, Clock, Volume2, Network, Play, Square,
 } from 'lucide-react'
 import { get, post, put, timeAgo } from '../lib/api'
 import { Badge, Field, Loading, Menu, MenuItem, Segmented, Toggle, cx, useAction, useLoad, useToast } from '../components/ui'
@@ -13,6 +13,8 @@ export const LANGUAGES = [
   ['en-IN', 'English (India)'], ['en-US', 'English (US)'], ['en-GB', 'English (UK)'], ['hi-IN', 'Hindi'], ['gu-IN', 'Gujarati'], ['mr-IN', 'Marathi'], ['ta-IN', 'Tamil'], ['te-IN', 'Telugu'],
   ['kn-IN', 'Kannada'], ['bn-IN', 'Bengali'], ['ml-IN', 'Malayalam'], ['pa-IN', 'Punjabi'], ['es-ES', 'Spanish'], ['fr-FR', 'French'], ['de-DE', 'German'], ['ar-AE', 'Arabic'], ['multi', 'Multilingual (follows the caller)'],
 ]
+// Indian voices for agents that run on Modal (see modal/voices.py). Each one speaks English, Hindi and Gujarati.
+const MODAL_VOICES = [['kavya', 'Kavya', 'Natural', 'Women'], ['maitri', 'Maitri', 'Natural', 'Women'], ['vinaya', 'Vinaya', 'Natural', 'Women'], ['priya', 'Priya', 'Soft', 'Women'], ['asha', 'Asha', 'Clear', 'Women'], ['nisha', 'Nisha', 'Bright', 'Women'], ['arjun', 'Arjun', 'Clear', 'Men'], ['rohan', 'Rohan', 'Warm', 'Men'], ['kabir', 'Kabir', 'Deep', 'Men']]
 const PHONE_VOICES = [['elevenlabs', 'ElevenLabs'], ['cartesia', 'Cartesia'], ['deepgram', 'Deepgram Aura'], ['sarvam', 'Sarvam (Indian languages)'], ['openai', 'OpenAI']]
 
 function Section({ icon: Icon, title, hint, children, open: start = false, badge }) {
@@ -39,6 +41,51 @@ export function Slider({ label, value, min, max, step, onChange, fmt = (v) => v,
   )
 }
 
+/** The six phone voices as cards. The play button plays a short sample of that voice, as it sounds on a call. */
+function VoicePicker({ value, onChange }) {
+  const [playing, setPlaying] = useState(null)
+  const audio = useRef(null)
+  const toast = useToast()
+  const stop = () => { audio.current?.pause(); audio.current = null; setPlaying(null) }
+  useEffect(() => () => audio.current?.pause(), [])
+  const play = (id) => {
+    const same = playing === id
+    stop()
+    if (same) return
+    const x = new Audio(`/voices/${id}.wav`)
+    x.onended = stop
+    audio.current = x
+    setPlaying(id)
+    x.play().catch((e) => { if (audio.current === x) { stop(); if (e.name !== 'AbortError') toast('This sample could not be played.', 'error') } })
+  }
+  const now = MODAL_VOICES.some((v) => v[0] === value) ? value : 'priya'
+  return (
+    <div role="radiogroup" aria-label="Voice for phone calls">
+      <div className="label">Voice for phone calls</div>
+      <div className="grid grid-cols-2 gap-2">
+        {['Women', 'Men'].map((group) => (
+          <div key={group} className="space-y-1.5">
+            <div className="text-[11px] font-medium text-slate-500">{group}</div>
+            {MODAL_VOICES.filter((v) => v[3] === group).map(([id, name, sound]) => (
+              <div key={id} className={cx('flex items-center rounded-xl border transition', id === now ? 'border-brand-600 bg-brand-50 dark:bg-brand-900/30' : 'border-slate-200 hover:border-slate-300 dark:border-ink-800 dark:hover:border-ink-700')}>
+                <button type="button" role="radio" aria-checked={id === now} className="flex min-w-0 flex-1 items-center gap-2 py-2 pl-3 text-left" onClick={() => onChange(id)}>
+                  <span className="min-w-0 flex-1"><span className="block text-sm font-semibold leading-tight">{name}</span><span className="block text-xs text-slate-500">{sound}</span></span>
+                  {id === now && <Check className="h-4 w-4 shrink-0 text-brand-700 dark:text-brand-300" />}
+                </button>
+                <button type="button" className="m-1 grid h-8 w-8 shrink-0 place-items-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-brand-700 dark:hover:bg-ink-800" aria-label={playing === id ? `Stop ${name}` : `Play ${name}`} title={playing === id ? 'Stop' : 'Play a sample'} onClick={() => play(id)}>
+                  {playing === id ? <Square className="h-3.5 w-3.5 fill-current" /> : <Play className="h-3.5 w-3.5 fill-current" />}
+                </button>
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+      <p className="hint">Indian accent in English, Hindi and Gujarati. Your choice is used from the next call.</p>
+    </div>
+  )
+}
+
+const pick = 'btn-secondary btn-sm h-9 w-full rounded-xl px-3'
 const lines = (obj) => Object.entries(obj || {}).map(([k, v]) => `${k} = ${v}`).join('\n')
 const unlines = (t) => Object.fromEntries(t.split('\n').filter((l) => l.includes('=')).map((l) => { const [k, ...v] = l.split('='); return [k.trim(), v.join('=').trim()] }))
 
@@ -91,6 +138,7 @@ export default function AgentEditor() {
 
   if (!a || !catalog) return <Loading />
   const provider = catalog.providers.find((p) => p.id === (a.llm?.provider || 'ollama')) || catalog.providers[0]
+  const onModal = a.settings?.speech_provider === 'modal'
   const handbookOn = a.handbook || []
   const customCount = (a.post_call || []).filter((f) => !f.builtin).length
   const hear = () => {
@@ -123,8 +171,8 @@ export default function AgentEditor() {
 
       <div className="flex min-h-0 flex-1">
         <div className="min-w-0 flex-1 overflow-y-auto p-5 scroll-thin">
-          <div className="mb-4 flex flex-wrap gap-2">
-            <Menu align="left" trigger={<button className="btn-secondary btn-sm"><Cpu className="h-3.5 w-3.5" />{a.llm?.model || 'llama3.2'}<ChevronDown className="h-3.5 w-3.5" /></button>}>
+          <div className="mb-4 grid grid-cols-2 gap-2 min-[1700px]:grid-cols-4">
+            <Menu align="left" trigger={<button className={pick}><Cpu className="h-3.5 w-3.5 shrink-0" /><span className="min-w-0 flex-1 truncate text-left">{a.llm?.model || 'llama3.2'}</span><ChevronDown className="h-3.5 w-3.5 shrink-0" /></button>}>
               <div className="w-80 p-2" onClick={(e) => e.stopPropagation()}>
                 <Field label="AI provider"><select className="input" value={a.llm?.provider || 'ollama'} onChange={(e) => { const p = catalog.providers.find((x) => x.id === e.target.value); change({ llm: { ...a.llm, provider: e.target.value, model: p?.models?.[0] || '' } }) }}>
                   {catalog.providers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field>
@@ -134,30 +182,34 @@ export default function AgentEditor() {
                 <p className="hint mt-2">Add Groq, Gemini, OpenAI or any compatible service in Settings, AI models.</p>
               </div>
             </Menu>
-            <Menu align="left" trigger={<button className="btn-secondary btn-sm"><Mic2 className="h-3.5 w-3.5" />{a.voice?.persona || 'Voice'} · {!a.voice?.provider || a.voice.provider === 'browser' ? 'Browser voice' : PHONE_VOICES.find((v) => v[0] === a.voice.provider)?.[1]}<ChevronDown className="h-3.5 w-3.5" /></button>}>
-              <div className="w-96 space-y-2 p-2" onClick={(e) => e.stopPropagation()}>
+            <Menu align="left" trigger={<button className={pick}><Mic2 className="h-3.5 w-3.5 shrink-0" /><span className="min-w-0 flex-1 truncate text-left">{a.voice?.persona || 'Voice'} · {!a.voice?.provider || a.voice.provider === 'browser' ? 'Browser voice' : a.voice.provider === 'modal' ? (MODAL_VOICES.find((v) => v[0] === a.voice.voice_id)?.[1] || 'Modal') : PHONE_VOICES.find((v) => v[0] === a.voice.provider)?.[1]}</span><ChevronDown className="h-3.5 w-3.5 shrink-0" /></button>}>
+              <div className="w-[26rem] max-w-full space-y-4 p-3" onClick={(e) => e.stopPropagation()}>
                 <Field label="Agent's name"><input className="input" value={a.voice?.persona || ''} onChange={(e) => change({ voice: { ...a.voice, persona: e.target.value } })} /></Field>
-                <Field label="Voice for test calls in the browser" hint="Free voices built into your browser.">
-                  <select className="input" value={a.voice?.name || ''} onChange={(e) => change({ voice: { ...a.voice, name: e.target.value } })}>
-                    <option value="">Best match for the language</option>
-                    {voices.map((v) => <option key={v.name} value={v.name}>{v.name} ({v.lang})</option>)}
-                  </select>
-                </Field>
-                <Field label="Voice for phone calls" hint="Used on real phone calls. Needs that provider's key in Settings, Calling.">
+                {onModal ? <VoicePicker value={a.voice?.voice_id} onChange={(voice_id) => change({ voice: { ...a.voice, provider: 'modal', voice_id } })} /> : <Field label="Voice for phone calls" hint="Used on real phone calls. Needs that provider's key in Settings, Calling.">
                   <div className="flex gap-2">
                     <select className="input" value={a.voice?.provider || 'browser'} onChange={(e) => change({ voice: { ...a.voice, provider: e.target.value } })}><option value="browser">Not set yet</option>{PHONE_VOICES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
                     <input className="input" placeholder="Voice ID" value={a.voice?.voice_id || ''} onChange={(e) => change({ voice: { ...a.voice, voice_id: e.target.value } })} />
                   </div>
-                </Field>
-                <div className="grid grid-cols-2 gap-3">
-                  <Slider label="Speed" min={0.6} max={1.6} step={0.05} value={a.voice?.rate ?? 1} onChange={(v) => change({ voice: { ...a.voice, rate: v } })} fmt={(v) => `${v}x`} />
-                  <Slider label="Pitch" min={0.5} max={1.5} step={0.05} value={a.voice?.pitch ?? 1} onChange={(v) => change({ voice: { ...a.voice, pitch: v } })} />
+                </Field>}
+                <div className="space-y-3 border-t border-slate-100 pt-3 dark:border-ink-800">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-600 dark:text-slate-400">Browser test voice</div>
+                    <p className="text-xs text-slate-500">Only for “Test your agent” on this page. Phone calls do not use it.</p>
+                  </div>
+                  <select className="input" aria-label="Browser test voice" value={a.voice?.name || ''} onChange={(e) => change({ voice: { ...a.voice, name: e.target.value } })}>
+                    <option value="">Best match for the language</option>
+                    {voices.map((v) => <option key={v.name} value={v.name}>{v.name} ({v.lang})</option>)}
+                  </select>
+                  <div className="grid grid-cols-2 gap-4">
+                    <Slider label="Speed" min={0.6} max={1.6} step={0.05} value={a.voice?.rate ?? 1} onChange={(v) => change({ voice: { ...a.voice, rate: v } })} fmt={(v) => `${v}x`} />
+                    <Slider label="Pitch" min={0.5} max={1.5} step={0.05} value={a.voice?.pitch ?? 1} onChange={(v) => change({ voice: { ...a.voice, pitch: v } })} />
+                  </div>
+                  <button className="btn-secondary btn-sm w-full" onClick={hear}><Volume2 className="h-3.5 w-3.5" />Hear browser voice</button>
                 </div>
-                <button className="btn-secondary btn-sm w-full" onClick={hear}><Volume2 className="h-3.5 w-3.5" />Hear it</button>
               </div>
             </Menu>
-            <select className="input h-8 w-auto py-1 text-xs" value={a.language || 'en-IN'} onChange={(e) => change({ language: e.target.value })}>{LANGUAGES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
-            <select className="input h-8 w-auto py-1 text-xs" value={a.engine} onChange={(e) => change({ engine: e.target.value, flow: a.flow || { nodes: [] } })}><option value="single_prompt">Single prompt</option><option value="flow">Conversation flow</option></select>
+            <select aria-label="Language" className="input h-9 py-1 text-xs font-semibold" value={a.language || 'en-IN'} onChange={(e) => change({ language: e.target.value })}>{LANGUAGES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+            <select aria-label="Agent type" className="input h-9 py-1 text-xs font-semibold" value={a.engine} onChange={(e) => change({ engine: e.target.value, flow: a.flow || { nodes: [] } })}><option value="single_prompt">Single prompt</option><option value="flow">Conversation flow</option></select>
           </div>
 
           <div className="card mb-4">
@@ -165,9 +217,9 @@ export default function AgentEditor() {
               <div className="text-sm font-semibold">{a.engine === 'flow' ? 'Global instructions' : 'Instructions'}</div>
               <button className="btn-ghost btn-sm text-brand-700" onClick={() => setImprove(true)}><Sparkles className="h-3.5 w-3.5" />Edit with AI</button>
             </div>
-            <textarea className="block min-h-[42vh] w-full resize-y bg-transparent p-4 font-mono text-[13px] leading-relaxed outline-none" value={a.prompt || ''} onChange={(e) => change({ prompt: e.target.value })}
+            <textarea className="block h-[65vh] min-h-[42vh] w-full resize-y bg-transparent p-4 font-mono text-[13px] leading-relaxed outline-none" value={a.prompt || ''} onChange={(e) => change({ prompt: e.target.value })}
               placeholder={'## Role\nWho the agent is and what it should do.\n\nUse {{first_name}} style variables for details you pass in.'} />
-            <div className="border-t border-slate-100 px-4 py-2 text-[11px] text-slate-400 dark:border-ink-800">Variables: {'{{first_name}} {{last_name}} {{phone}} {{company}} {{current_time}}'} and anything you pass into the call.</div>
+            <div className="border-t border-slate-100 px-4 py-2 text-[11px] text-slate-400 dark:border-ink-800">Variables: {'{{first_name}} {{last_name}} {{phone}} {{company}} {{current_time}}'} and anything you pass into the call.<span className="float-right tabular-nums">{(a.prompt || '').length.toLocaleString()} letters</span></div>
           </div>
 
           {a.engine === 'flow' && <FlowEditor flow={a.flow || { nodes: [] }} onChange={(flow) => change({ flow })} />}
@@ -180,7 +232,7 @@ export default function AgentEditor() {
           </div>
         </div>
 
-        <div className="w-[380px] shrink-0 overflow-y-auto border-l border-slate-200 bg-white scroll-thin dark:border-ink-800 dark:bg-ink-900">
+        <div className="w-[320px] shrink-0 min-[1700px]:w-[380px] overflow-y-auto border-l border-slate-200 bg-white scroll-thin dark:border-ink-800 dark:bg-ink-900">
           <Section icon={Wrench} title="Functions" badge={(a.functions || []).length} open hint="Actions the agent can take during a conversation.">
             {(a.functions || []).map((f, i) => (
               <div key={i} className="flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 dark:border-ink-800">
@@ -294,7 +346,7 @@ export default function AgentEditor() {
           </Section>
         </div>
 
-        <div className="flex w-[360px] shrink-0 flex-col border-l border-slate-200 bg-white dark:border-ink-800 dark:bg-ink-900">
+        <div className="flex w-[310px] shrink-0 min-[1700px]:w-[360px] flex-col border-l border-slate-200 bg-white dark:border-ink-800 dark:bg-ink-900">
           <div className="min-h-0 flex-1"><TestPanel key={a.id} agent={a} beforeStart={flush} onCallEnded={setLastCall} /></div>
           {lastCall?.analysis && (
             <div className="max-h-60 overflow-y-auto border-t border-slate-100 p-3 text-xs scroll-thin dark:border-ink-800">

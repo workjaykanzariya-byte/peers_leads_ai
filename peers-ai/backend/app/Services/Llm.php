@@ -42,6 +42,7 @@ class Llm
                 if ($opt['json'] ?? false) {
                     $body['response_format'] = ['type' => 'json_object'];
                 }
+                $body += $p['extra'] ?? []; // extra request options saved with a provider (e.g. Modal: no "thinking" step)
                 $r = Http::timeout($opt['timeout'] ?? 60)->withToken(Conf::secret($p['api_key'] ?? null) ?? '')
                     ->post(rtrim($p['base_url'], '/').'/chat/completions', $body);
                 $r->throw();

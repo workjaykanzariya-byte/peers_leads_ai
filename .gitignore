@@ -12,3 +12,8 @@ peers-ai/voice/.venv/
 peers-ai/voice/models/
 peers-ai/voice/*.log
 peers-ai/public-urls.txt
+
+# Peers AI: live-server settings for this PC, scratch samples
+peers-ai/.env.live
+peers-ai/modal/samples/
+__pycache__/

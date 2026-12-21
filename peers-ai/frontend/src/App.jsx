@@ -13,7 +13,9 @@ const PhoneNumbers = lazy(() => import('./pages/PhoneNumbers'))
 const Dialer = lazy(() => import('./pages/Dialer'))
 const PhoneLink = lazy(() => import('./pages/PhoneLink'))
 const History = lazy(() => import('./pages/History'))
-const Contacts = lazy(() => import('./pages/Contacts'))
+const Leads = lazy(() => import('./pages/Leads'))
+const Lists = lazy(() => import('./pages/Lists'))
+const Campaigns = lazy(() => import('./pages/Campaigns'))
 const Analytics = lazy(() => import('./pages/Analytics'))
 const Live = lazy(() => import('./pages/Live'))
 const Quality = lazy(() => import('./pages/Quality'))
@@ -46,7 +48,12 @@ export default function App() {
               <Route path="dialer/:id" element={<Dialer />} />
               <Route path="calls" element={<History kind="call" />} />
               <Route path="chats" element={<History kind="chat" />} />
-              <Route path="contacts" element={<Contacts />} />
+              <Route path="contacts" element={<Navigate to="/leads" replace />} />
+              <Route path="leads" element={<Leads />} />
+              <Route path="lists" element={<Lists />} />
+              <Route path="lists/:id" element={<Lists />} />
+              <Route path="campaigns" element={<Campaigns />} />
+              <Route path="campaigns/:id" element={<Campaigns />} />
               <Route path="analytics" element={<Analytics />} />
               <Route path="live" element={<Live />} />
               <Route path="quality" element={<Quality />} />

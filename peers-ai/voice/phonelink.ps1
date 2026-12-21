@@ -113,8 +113,9 @@ switch ($Action) {
     if (-not (& $started)) { try { Invoke-El $call } catch {} }
     if (-not (& $started)) { Show-PhoneLink; Click-El $call; & $started | Out-Null }
     # The agent needs the call's sound on this PC: if Phone Link put it on the phone, move it to the PC.
-    # Phone Link ignores the press while the call is still connecting, so keep trying for about 15 s.
-    Move-ToPC 15
+    # The "watch" helper does this for every call; only without it, try here (Phone Link ignores the press while still connecting).
+    $helper = $null
+    if (-not [System.Threading.Mutex]::TryOpenExisting('PeersAI-PhoneLink-Watch', [ref]$helper)) { Move-ToPC 15 }
     if (-not @(Get-EndButtons).Count) { Start-Sleep -Seconds 2 }
     if (-not @(Get-EndButtons).Count) { Write-Output "error: pressed Call but Phone Link did not start the call"; exit 1 }
     Write-Output "dialing $n"
@@ -124,14 +125,38 @@ switch ($Action) {
     # Runs in the background: every call (made or received) is moved to this PC once, when it starts.
     # If you then move it back to the mobile by hand, it stays there.
     $m = New-Object System.Threading.Mutex($false, 'PeersAI-PhoneLink-Watch'); if (-not $m.WaitOne(0)) { exit 0 }
-    $handled = $false
+    # What happened in each call is written to watch.log, to see why a call did not move.
+    $log = Join-Path $PSScriptRoot 'watch.log'
+    if ((Test-Path $log) -and (Get-Item $log).Length -gt 500kb) { Remove-Item $log }
+    $say = { param($x) try { Add-Content -Path $log -Encoding utf8 -Value ('{0:yyyy-MM-dd HH:mm:ss} {1}' -f (Get-Date), $x) } catch {} }
+    & $say 'helper started'
+    $start = $null; $gone = 0; $was = ''; $onPC = $false; $back = 0; $next = Get-Date
     while ($true) {
       try {
-        $t = @(Get-Buttons) | Where-Object { $_.Current.AutomationId -eq 'TransferButton' } | Select-Object -First 1
-        if ($t -and -not $handled) { $handled = $true; Move-ToPC 15 | Out-Null }
-        elseif (-not $t -and -not @(Get-EndButtons).Count) { $handled = $false }
-      } catch {}
-      Start-Sleep -Milliseconds 1500
+        $all = @(Get-Buttons)
+        $t = $all | Where-Object { $_.Current.AutomationId -eq 'TransferButton' } | Select-Object -First 1
+        if (-not $t -and -not @(Get-EndButtons).Count) {
+          if ($start -and ++$gone -ge 4) { & $say 'call ended'; $start = $null }
+          Start-Sleep -Milliseconds $(if ($start) { 500 } else { 1200 }); continue
+        }
+        $gone = 0
+        if (-not $start) { $start = Get-Date; $was = ''; $onPC = $false; $back = 0; $next = Get-Date; & $say 'call started' }
+        $name = if ($t) { $t.Current.Name } else { 'no transfer button yet' }
+        $secs = [int]((Get-Date) - $start).TotalSeconds
+        if ($name -ne $was) { & $say "$secs s: button says [$name]"; $was = $name }
+        if ($t -and $name -match 'to PC') {
+          if ($onPC) { $onPC = $false; $back++; & $say "$secs s: the call went back to the mobile ($back)" }
+          # Phone Link ignores the press until the call is connected, and the phone can take the sound back when the person answers.
+          # So press again, with time between presses (a second press too soon would send it back). After 90 s, a move back by hand stays.
+          if ((Get-Date) -ge $next -and ($back -eq 0 -or ($secs -lt 90 -and $back -le 4))) {
+            try { $t.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); & $say "$secs s: pressed Transfer to PC" } catch { Click-El $t; & $say "$secs s: clicked Transfer to PC" }
+            $next = (Get-Date).AddSeconds(5)
+          }
+          $ok = @(Get-Buttons) | Where-Object { $_.Current.Name -match '^Transfer call to PC$' -and $_.Current.AutomationId -ne 'TransferButton' } | Select-Object -First 1
+          if ($ok) { try { Invoke-El $ok } catch { Click-El $ok }; & $say "$secs s: confirmed the transfer" }
+        } elseif ($t -and $name -match 'to phone|to mobile|to device') { $onPC = $true }
+      } catch { & $say "problem: $($_.Exception.Message)" }
+      Start-Sleep -Milliseconds 600
     }
   }
   'hangup' {

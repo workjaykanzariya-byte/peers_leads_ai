@@ -129,8 +129,8 @@ export default function TestPanel({ agent, beforeStart, onCallEnded }) {
   return (
     <div className="flex h-full flex-col">
       <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-3 dark:border-ink-800">
-        <div className="font-semibold">Test your agent</div>
-        <Segmented value={mode} onChange={(m) => !active && setMode(m)} options={[{ value: 'audio', label: <span className="flex items-center gap-1"><AudioLines className="h-3.5 w-3.5" />Voice</span> }, { value: 'chat', label: <span className="flex items-center gap-1"><MessageSquare className="h-3.5 w-3.5" />Chat</span> }, { value: 'tests', label: <span className="flex items-center gap-1"><FlaskConical className="h-3.5 w-3.5" />Tests</span> }]} />
+        <div className="whitespace-nowrap text-sm font-semibold">Test your agent</div>
+        <Segmented value={mode} onChange={(m) => !active && setMode(m)} options={[{ value: 'audio', label: <span className="flex items-center gap-1"><AudioLines className="hidden h-3.5 w-3.5 min-[1700px]:block" />Voice</span> }, { value: 'chat', label: <span className="flex items-center gap-1"><MessageSquare className="hidden h-3.5 w-3.5 min-[1700px]:block" />Chat</span> }, { value: 'tests', label: <span className="flex items-center gap-1"><FlaskConical className="hidden h-3.5 w-3.5 min-[1700px]:block" />Tests</span> }]} />
       </div>
       {mode === 'tests' ? <div className="min-h-0 flex-1 p-4"><SimTests agent={agent} beforeStart={beforeStart} /></div> : <>
       <div className="flex-1 space-y-2 overflow-y-auto p-4 scroll-thin">

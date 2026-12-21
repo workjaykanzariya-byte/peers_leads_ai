@@ -16,8 +16,10 @@ class Contact extends Model
             'tags' => 'array',
             'fields' => 'array',
             'do_not_call' => 'boolean',
+            'last_called_at' => 'datetime',
         ];
     }
 
     public function calls() { return $this->hasMany(Call::class); }
+    public function lists() { return $this->belongsToMany(ContactList::class, 'ai_list_contacts', 'contact_id', 'list_id')->withTimestamps(); }
 }

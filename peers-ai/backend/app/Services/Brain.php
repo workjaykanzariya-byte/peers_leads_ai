@@ -20,8 +20,11 @@ class Brain
     {
         $now = now($agent->timezone ?: 'Asia/Kolkata');
         $contact = $call->contact;
+        $name = trim((string) ($call->variables['name'] ?? '')); // the name typed next to a number in a Phone Link list
 
         return array_merge(
+            ['agent_name' => $agent->voice['persona'] ?? $agent->name],
+            $name !== '' ? ['first_name' => strtok($name, ' ')] : [],
             $agent->settings['security']['default_variables'] ?? [],
             ['current_time' => $now->format('l, j F Y, g:i A'), 'company' => \App\Support\Conf::get('company.name', 'our company', $agent->workspace_id)],
             $contact ? array_filter(['first_name' => $contact->first_name, 'last_name' => $contact->last_name, 'phone' => $contact->phone, 'email' => $contact->email]) : [],
@@ -43,7 +46,7 @@ class Brain
             return static::clean($r['text']) ?: 'Hello, how can I help you today?';
         }
 
-        return static::fill($agent->welcome_message, static::vars($agent, $call));
+        return preg_replace('/\s+([,.!?])/u', '$1', static::fill($agent->welcome_message, static::vars($agent, $call))); // "Hi , this is" when the name is not known
     }
 
     /** Settings > Models: a provider named "Sarvam" (or the agent's own choice) answers callers who speak Hindi, Gujarati, etc. */
@@ -95,6 +98,10 @@ class Brain
         if ($call->contact?->memory && ($agent->settings['memory']['use'] ?? true)) {
             $parts[] = "## What we know from earlier conversations with this person\n".$call->contact->memory;
         }
+        if (($agent->voice['provider'] ?? '') === 'modal') { // Hindi and Gujarati verbs change with the speaker, so match the chosen voice
+            $man = in_array($agent->voice['voice_id'] ?? '', ['arjun', 'rohan', 'kabir']);
+            $parts[] = 'You speak with a '.($man ? 'man' : 'woman').'\'s voice: in Hindi and Gujarati always use '.($man ? 'masculine forms for yourself, such as "कर सकता हूँ"' : 'feminine forms for yourself, such as "कर सकती हूँ"').'.';
+        }
         $tools = static::toolsText($agent);
         if ($tools) {
             $parts[] = $tools;
@@ -110,7 +117,12 @@ class Brain
     public static function turnNote(Agent $agent, Call $call, array $knowledge, string $userText = ''): string
     {
         $note = 'Current time: '.static::vars($agent, $call)['current_time'].'.';
-        if ($agent->language === 'multi') { // say plainly which language to answer in: small models drift otherwise
+        $kept = static::keptLanguage($agent, $call, $userText);
+        if ($kept) {
+            $name = static::languageName($kept['code']);
+            $note .= "\nThis call is in $name. Reply only in $name".($kept['code'] === 'en-IN' ? '' : ', written in its own script').'. Keep to it even if the caller\'s words look like another language'
+                .' (they are written down by a machine and may be misheard). This overrides the language rule above. Change only when the caller asks for another language.';
+        } elseif ($agent->language === 'multi') { // say plainly which language to answer in: small models drift otherwise
             $note .= "\n".match (true) {
                 (bool) preg_match('/[\x{0A80}-\x{0AFF}]/u', $userText) => 'The caller is speaking Gujarati: reply in Gujarati, written in Gujarati script.',
                 (bool) preg_match('/[\x{0900}-\x{097F}]/u', $userText) => 'The caller is speaking Hindi: reply in Hindi, written in Devanagari script.',
@@ -118,11 +130,57 @@ class Brain
                 default => 'The caller is speaking English: reply in English.',
             };
         }
+        // Agents with settings.no_repeat are told every turn what they already said, so they move on instead of asking the same thing again.
+        if (! empty($agent->settings['no_repeat'])) {
+            $turn = collect($call->transcript ?? [])->where('role', 'agent')->count();
+            $ideas = array_values((array) ($agent->settings['turn_ideas'] ?? []));
+            $note .= "\n".trim((string) ($agent->settings['turn_reminder'] ?? ''))
+                .($ideas && $turn ? "\n- If you suggest the app in this reply, use this reason, in the caller's language: ".$ideas[($turn - 1) % count($ideas)] : '');
+        }
         if ($knowledge) {
             $note .= "\n\n## Knowledge (use it to answer; do not mention that you have documents)\n".implode("\n---\n", $knowledge);
         }
 
         return $note;
+    }
+
+    /**
+     * Agents with settings.keep_language stay in one language: the one the caller asked for, else the one they clearly speak.
+     * @return array{code:string, asked:bool}|null
+     */
+    public static function keptLanguage(Agent $agent, Call $call, string $userText = ''): ?array
+    {
+        if (empty($agent->settings['keep_language']) || $agent->language !== 'multi') {
+            return null;
+        }
+        $names = ['gu-IN' => 'gujarati|gujrati|gujarathi|gujrathi|gujarat?i|गुजराती|गुजरादी|गुजरती|गुजराथी|गुज्राती|ગુજરાતી|ગુજરાતિ|ગુજરાથી', 'hi-IN' => 'hindi|हिंदी|हिन्दी|हिंदि|હિન્દી|હિંદી', 'en-IN' => 'english|इंग्लिश|अंग्रेज़ी|अंग्रेजी|इंगलिश|ઇંગ્લિશ|ઈંગ્લિશ|ઇંગ્લીશ|ઈંગ્લીશ|અંગ્રેજી'];
+        $now = null;
+        $asked = false;
+        $english = 0;
+        foreach ([...collect($call->transcript ?? [])->where('role', 'user')->pluck('text')->all(), $userText] as $t) {
+            $hits = [];
+            if (count(preg_split('/\s+/u', trim($t))) <= 16) { // a request is short; a long story may just mention a language
+                foreach ($names as $code => $words) {
+                    if (preg_match_all("/$words/iu", $t, $m, PREG_OFFSET_CAPTURE)) {
+                        $hits[$code] = end($m[0])[1];
+                    }
+                }
+            }
+            if ($hits) {
+                arsort($hits);
+                $now = array_key_first($hits);
+                [$asked, $english] = [$now !== 'en-IN', 0]; // back to English = back to following the caller
+            } elseif (! $asked) {
+                $heard = preg_match('/[\x{0A80}-\x{0AFF}]/u', $t) ? 'gu-IN' : (preg_match('/[\x{0900}-\x{097F}]/u', $t) ? 'hi-IN' : (trim($t) === '' ? null : 'en-IN'));
+                $english = $heard === 'en-IN' ? $english + 1 : 0;
+                // One English-looking sentence in a Hindi or Gujarati call is usually misheard; two in a row are real.
+                if ($heard && ($heard !== 'en-IN' || ! $now || $english >= 2)) {
+                    $now = $heard;
+                }
+            }
+        }
+
+        return $now ? ['code' => $now, 'asked' => $asked] : null;
     }
 
     /** Load the model and read the fixed part of the prompt ahead of time, so the first answer on a call is quick. */
@@ -205,12 +263,41 @@ class Brain
             }
         }
 
+        // Agents on Modal: the model now and then answers with nothing. Never leave the caller in silence: ask again, then say a short line.
+        $ends = fn ($list) => collect($list)->contains(fn ($x) => in_array($x['type'], ['end_call', 'transfer_call', 'agent_transfer']));
+        if (RemoteSpeech::for($agent) && ! $ends($actions) && ! $r['error'] && static::clean($r['text']) === '') {
+            \Illuminate\Support\Facades\Log::info('empty answer, asking again', ['call' => $call->uid, 'raw' => mb_substr($r['text'], 0, 200)]);
+            array_splice($messages, -1, 0, [['role' => 'system', 'content' => 'Answer the caller now with one or two spoken sentences. Never answer with nothing.']]);
+            $r = Llm::chat($messages, $opt, $agent->workspace_id);
+            $tokens += $r['tokens'];
+            $ms += $r['ms'];
+            $actions = array_merge($actions, static::actions($r['text']));
+            if (! $ends($actions) && static::clean($r['text']) === '') {
+                $r['text'] = ['hi' => 'माफ़ कीजिए, क्या आप फिर से कहेंगे?', 'gu' => 'માફ કરશો, તમે ફરીથી કહેશો?'][substr(static::keptLanguage($agent, $call, $userText)['code'] ?? 'en', 0, 2)] ?? 'Sorry, could you say that again?';
+            }
+        }
+
+        // Agents on Modal: a reply that asks something is waiting for an answer, so it must not end the call.
+        if (RemoteSpeech::for($agent) && preg_match('/\?\s*$/u', static::clean($r['text']))) {
+            $actions = array_values(array_filter($actions, fn ($a) => $a['type'] !== 'end_call'));
+        }
+
         // Small models sometimes forget the end tag: a clear goodbye after the caller's own goodbye ends the call.
         $hasEnd = collect($agent->functions ?? [])->contains(fn ($f) => ($f['type'] ?? '') === 'end_call');
         if ($hasEnd && ! collect($actions)->contains(fn ($a) => in_array($a['type'], ['end_call', 'transfer_call', 'agent_transfer']))
             && preg_match('/\\b(bye|goodbye|that\'s all|that is all|nothing else|no more questions)\\b/i', $userText)
             && preg_match('/\\b(bye|goodbye|have a (great|good|nice) (day|evening))\\b/i', $r['text'])) {
             $actions[] = ['type' => 'end_call', 'value' => ''];
+        }
+
+        // A whole sentence she already said is left out, as long as something is left to say. Not when the caller did not hear it.
+        if (! empty($agent->settings['no_repeat']) && ! preg_match('/^\W*(what|sorry|pardon|repeat|again|say that again|hello|क्या|फिर से|શું|ફરીથી)\W*$/iu', $userText)) {
+            $split = fn ($t) => preg_split('/(?<=[.!?।])\s+/u', trim($t), -1, PREG_SPLIT_NO_EMPTY);
+            $said = collect($call->transcript ?? [])->where('role', 'agent')->flatMap(fn ($m) => $split($m['text']));
+            $new = array_filter($split(static::clean($r['text'])), fn ($x) => mb_strlen($x) <= 25 || ! $said->contains($x));
+            if (mb_strlen(implode(' ', $new)) > 15) {
+                $r['text'] = implode(' ', $new);
+            }
         }
 
         return ['text' => static::clean($r['text']), 'actions' => $actions, 'latency_ms' => $ms, 'tokens' => $tokens, 'error' => $r['error']];

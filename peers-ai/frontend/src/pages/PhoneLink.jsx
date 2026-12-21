@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Smartphone, PhoneCall, PhoneOff, Info, Mic, Volume2, ListOrdered, Users, Play, Square, CheckCircle2, XCircle, ExternalLink, RefreshCw, Wrench, ChevronDown } from 'lucide-react'
+import { useSearchParams, Link } from 'react-router-dom'
+import { Smartphone, PhoneCall, PhoneOff, Info, Mic, Volume2, ListOrdered, Users, Megaphone, Play, Square, CheckCircle2, XCircle, ExternalLink, RefreshCw, Wrench, ChevronDown } from 'lucide-react'
 import { get, post } from '../lib/api'
 import { Badge, Field, Loading, Modal, PageHeader, useLoad, useToast } from '../components/ui'
 
@@ -106,13 +107,17 @@ export default function PhoneLink() {
   const [number, setNumber] = useState('')
   const [source, setSource] = useState('system')
   const [sink, setSink] = useState('')
-  const [state, setState] = useState('idle') // idle | starting | live | list
+  const [state, setState] = useState('idle') // idle | starting | live | list | campaign
   const [lines, setLines] = useState([])
   const [listText, setListText] = useState('')
   const [rows, setRows] = useState([]) // call list progress
   const [pick, setPick] = useState(false)
   const live = useRef(null)
   const stopList = useRef(false)
+  const [sp] = useSearchParams()
+  const [campId, setCampId] = useState(sp.get('campaign') || '')
+  const [camp, setCamp] = useState(null) // the campaign being called: name and counts
+  const { data: camps, reload: reloadCamps } = useLoad(() => get('/campaigns?kind=phone_link'), [])
   const toast = useToast()
   const agents = (agentsData?.agents || []).filter((a) => a.channel === 'voice')
 
@@ -225,6 +230,78 @@ export default function PhoneLink() {
     endSession()
   }
 
+  // One person: dial, wait for an answer, let the agent talk, hang up. Used by "Call a list" and by campaigns.
+  const callOne = async (s, { number, name, agentId: aid, campaignId }) => {
+    let uid = null
+    try {
+      const { call } = await post('/calls/start', { agent_id: Number(aid), channel: 'phone_link', number, test: false, variables: name ? { name } : {}, ...(campaignId ? { campaign_id: Number(campaignId) } : {}) })
+      uid = call.uid
+      const result = await phone('dial', number)
+      if (!/dialing/.test(result)) throw new Error(`Phone Link could not dial: ${result}`)
+      const done = connect(s, call, { waitHello: true, to: number })
+      // Watch the call: no answer within 45 s, the other side hangs up, or 10 minutes pass.
+      const started = Date.now()
+      let answered = false, finished = false, inCallSeen = false
+      done.then(() => { finished = true })
+      while (!finished && !stopList.current) {
+        await wait(4000)
+        const st = await phone('state')
+        if (st === 'in_call') inCallSeen = true
+        if (!answered && rowsHeard(s)) answered = true
+        if (inCallSeen && st === 'idle') { log('The other side hung up.'); hangUp(s.ws, 'user_hangup'); break }
+        if (!answered && Date.now() - started > 45000) { log('No answer.'); hangUp(s.ws, 'no_answer'); break }
+        if (Date.now() - started > 10 * 60000) { log('Call reached 10 minutes.'); hangUp(s.ws, 'max_duration'); break }
+      }
+      if (stopList.current) hangUp(s.ws, 'user_hangup')
+      await done
+      await wait(1500)
+      await phone('hangup')
+      return { uid, answered }
+    } catch (e) {
+      log(e.message)
+      hangUp(s.ws, 'error'); await phone('hangup')
+      return { uid, answered: false, failed: true, error: e.message }
+    }
+  }
+
+  // A campaign: ask for the next person, call them, report what happened, and go on until everyone is called.
+  const startCampaign = async () => {
+    const c = (camps || []).find((x) => String(x.id) === String(campId))
+    if (!c) return toast('Choose a campaign first', 'error')
+    if (!c.agent?.id && !c.agent_id) return toast('This campaign has no agent. Edit it and pick one.', 'error')
+    if ((await phone('state')) === 'error') return toast('The voice service is not running on this PC (port 8812).', 'error')
+    stopList.current = false
+    setLines([]); setState('starting')
+    let s
+    try { s = await openSession() } catch (e) { toast(e.message || 'Could not start', 'error'); return endSession() }
+    setState('campaign')
+    let first = true, made = 0
+    setCamp({ name: c.name, made: 0, left: c.waiting_count })
+    while (!stopList.current) {
+      let n
+      try { n = await post(`/campaigns/${c.id}/next`, { start: first }) } catch (e) { log(e.message || 'Could not get the next person.'); break }
+      first = false
+      if (n.paused || n.done) { log(n.message); break }
+      if (n.wait) {
+        log(n.message)
+        // Wait here and look again: retries come due, and calling hours start again.
+        for (let t = 0; t < (n.wait === 'outside_hours' ? 300 : 60) && !stopList.current; t++) await wait(1000)
+        continue
+      }
+      const who = n.name || n.contact.phone
+      log(`Calling ${who}${n.row.attempts > 1 ? ` (try ${n.row.attempts})` : ''}… ${n.left} more waiting.`)
+      setCamp({ name: c.name, made, left: n.left, who })
+      const res = await callOne(s, { number: n.contact.phone, name: n.name, agentId: c.agent_id || c.agent?.id, campaignId: c.id })
+      try { await post(`/campaigns/${c.id}/rows/${n.row.id}/result`, { call_uid: res.uid, answered: !!res.answered, failed: !!res.failed }) } catch { /* the campaign page fixes rows left open */ }
+      made++
+      setCamp({ name: c.name, made, left: n.left, who: null })
+      log(res.failed ? `Could not call ${who}.` : res.answered ? `Finished with ${who}.` : `${who} did not answer.`)
+      if (!stopList.current) { log(`Next call in ${n.gap_sec} seconds.`); for (let t = 0; t < n.gap_sec && !stopList.current; t++) await wait(1000) }
+    }
+    log(stopList.current ? 'Stopped. Press Start to go on from the next person.' : 'Campaign calling stopped. See the report for results.')
+    reloadCamps(); endSession()
+  }
+
   // A list: dial, wait for an answer, let the agent talk, hang up, next.
   const startList = async () => {
     const list = parseList(listText)
@@ -242,34 +319,8 @@ export default function PhoneLink() {
       const row = list[i]
       mark(i, 'calling')
       log(`Calling ${row.name || row.number}…`)
-      try {
-        const { call } = await post('/calls/start', { agent_id: Number(agentId), channel: 'phone_link', number: row.number, test: false, variables: row.name ? { name: row.name } : {} })
-        mark(i, 'calling', { uid: call.uid })
-        const result = await phone('dial', row.number)
-        if (!/dialing/.test(result)) throw new Error(`Phone Link could not dial: ${result}`)
-        const done = connect(s, call, { waitHello: true, to: row.number })
-        // Watch the call: no answer within 45 s, the other side hangs up, or 10 minutes pass.
-        const started = Date.now()
-        let answered = false, finished = false, inCallSeen = false
-        done.then(() => { finished = true })
-        while (!finished && !stopList.current) {
-          await wait(4000)
-          const st = await phone('state')
-          if (st === 'in_call') inCallSeen = true
-          if (!answered && rowsHeard(s)) answered = true
-          if (inCallSeen && st === 'idle') { log('The other side hung up.'); hangUp(s.ws, 'user_hangup'); break }
-          if (!answered && Date.now() - started > 45000) { log('No answer.'); hangUp(s.ws, 'no_answer'); break }
-          if (Date.now() - started > 10 * 60000) { log('Call reached 10 minutes.'); hangUp(s.ws, 'max_duration'); break }
-        }
-        if (stopList.current) hangUp(s.ws, 'user_hangup')
-        await done
-        await wait(1500)
-        await phone('hangup')
-        mark(i, answered ? 'done' : 'no answer')
-      } catch (e) {
-        log(e.message); mark(i, 'failed')
-        hangUp(s.ws, 'error'); await phone('hangup')
-      }
+      const res = await callOne(s, { number: row.number, name: row.name, agentId })
+      mark(i, res.failed ? 'failed' : res.answered ? 'done' : 'no answer', { uid: res.uid })
       if (i < list.length - 1 && !stopList.current) { log('Next call in 10 seconds.'); await wait(10000) }
     }
     log(stopList.current ? 'Stopped.' : 'List finished. Transcripts are in Call history.')
@@ -290,6 +341,24 @@ export default function PhoneLink() {
     <div>
       <PageHeader icon={Smartphone} title="Phone Link" subtitle="Let an agent talk on calls from your own mobile number, through Windows Phone Link on this PC. No calling provider needed." />
       <SetupGuide />
+      <div className="card mb-4 space-y-3 border-2 border-brand-200 p-4 dark:border-brand-900">
+        <div className="flex items-center gap-2 text-sm font-semibold"><Megaphone className="h-4 w-4" />Call a campaign<span className="flex-1" /><Link to="/campaigns" className="text-xs font-normal text-brand-700 hover:underline dark:text-brand-300">All campaigns and reports</Link></div>
+        {!(camps || []).length ? <p className="text-sm text-slate-500">No campaigns yet. <Link className="text-brand-700 hover:underline dark:text-brand-300" to="/campaigns/new">Make a campaign</Link> to call a list of people with an agent and get a report.</p> : (
+          <div className="flex flex-wrap items-end gap-2">
+            <Field label="Campaign" className="min-w-64 flex-1">
+              <select className="input" value={campId} onChange={(e) => setCampId(e.target.value)} disabled={busy}>
+                <option value="">Choose a campaign</option>
+                {(camps || []).map((c) => <option key={c.id} value={c.id}>{c.name} · {c.agent?.name || 'no agent'} · {c.waiting_count} to call</option>)}
+              </select>
+            </Field>
+            {state === 'campaign'
+              ? <button className="btn-danger" onClick={() => { stopList.current = true; hangUp(live.current?.ws, 'user_hangup') }}><Square className="h-4 w-4" />Stop</button>
+              : <button className="btn-primary" onClick={startCampaign} disabled={busy || !campId}><Play className="h-4 w-4" />Start calling</button>}
+            {campId && <Link className="btn-secondary" to={`/campaigns/${campId}`}>Report</Link>}
+          </div>
+        )}
+        {state === 'campaign' && camp && <div className="rounded-xl bg-brand-50 p-3 text-sm dark:bg-brand-900/20"><b>{camp.name}</b>: {camp.who ? `talking to ${camp.who}` : 'between calls'} · {camp.made} calls made now · {camp.left} more waiting. Keep this page open.</div>}
+      </div>
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="card space-y-3 p-4">
           <Field label="Agent"><select className="input" value={agentId} onChange={(e) => setAgentId(e.target.value)} disabled={busy}>{agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></Field>
@@ -335,7 +404,7 @@ export default function PhoneLink() {
             {state === 'idle'
               ? <button className="btn-primary" onClick={startOne}><PhoneCall className="h-4 w-4" />Connect agent to the call</button>
               : state === 'live' ? <button className="btn-danger" onClick={() => hangUp(live.current?.ws, 'user_hangup')}><PhoneOff className="h-4 w-4" />Disconnect agent</button> : null}
-            <Badge color={state === 'live' || state === 'list' ? 'green' : state === 'starting' ? 'amber' : 'gray'}>{state === 'live' ? 'Agent on the call' : state === 'list' ? 'Calling the list' : state === 'starting' ? 'Connecting…' : 'Not connected'}</Badge>
+            <Badge color={state === 'live' || state === 'list' || state === 'campaign' ? 'green' : state === 'starting' ? 'amber' : 'gray'}>{state === 'live' ? 'Agent on the call' : state === 'list' ? 'Calling the list' : state === 'campaign' ? 'Calling the campaign' : state === 'starting' ? 'Connecting…' : 'Not connected'}</Badge>
           </div>
         </div>
 

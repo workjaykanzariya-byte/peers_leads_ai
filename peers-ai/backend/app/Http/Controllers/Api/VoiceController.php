@@ -44,10 +44,12 @@ class VoiceController extends Controller
         Analyzer::webhook($call, 'call_started');
         $ws = $call->workspace_id;
 
+        $speech = \App\Services\RemoteSpeech::for($agent); // hearing and voice on a rented GPU, only for agents set to it
+
         return [
             'uid' => $call->uid, 'welcome' => $welcome, 'language' => $agent->language, 'voice' => $agent->voice, 'pause_ms' => $agent->pause_ms,
-            'settings' => $agent->settings, 'stt' => Conf::get('voice.stt', ['provider' => 'deepgram'], $ws) + ['key' => Conf::secret(Conf::get('voice.stt_key', null, $ws))],
-            'tts' => Conf::get('voice.tts', ['provider' => 'deepgram'], $ws) + ['key' => Conf::secret(Conf::get('voice.tts_key', null, $ws))],
+            'settings' => $agent->settings, 'speech' => $speech, 'stt' => ($speech ? ['provider' => 'local'] : []) + Conf::get('voice.stt', ['provider' => 'deepgram'], $ws) + ['key' => Conf::secret(Conf::get('voice.stt_key', null, $ws))],
+            'tts' => ($speech ? ['provider' => 'local'] : []) + Conf::get('voice.tts', ['provider' => 'deepgram'], $ws) + ['key' => Conf::secret(Conf::get('voice.tts_key', null, $ws))],
             'sarvam_key' => Conf::secret(Conf::get('voice.sarvam_key', null, $ws)),
             'transfer_number' => collect($agent->functions ?? [])->firstWhere('type', 'transfer_call')['number'] ?? null,
         ];

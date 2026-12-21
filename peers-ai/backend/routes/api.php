@@ -82,6 +82,15 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/contacts', [ContactController::class, 'store']);
         Route::post('/contacts/import', [ContactController::class, 'import']);
         Route::get('/contacts/export', [ContactController::class, 'export']);
+        Route::get('/contacts/summary', [ContactController::class, 'summary']);
+        Route::post('/contacts/bulk', [ContactController::class, 'bulk']);
+        Route::get('/lists', [\App\Http\Controllers\Api\ListController::class, 'index']);
+        Route::post('/lists', [\App\Http\Controllers\Api\ListController::class, 'store']);
+        Route::get('/lists/{list}', [\App\Http\Controllers\Api\ListController::class, 'show']);
+        Route::put('/lists/{list}', [\App\Http\Controllers\Api\ListController::class, 'update']);
+        Route::delete('/lists/{list}', [\App\Http\Controllers\Api\ListController::class, 'destroy']);
+        Route::post('/lists/{list}/add', [\App\Http\Controllers\Api\ListController::class, 'add']);
+        Route::post('/lists/{list}/remove', [\App\Http\Controllers\Api\ListController::class, 'remove']);
         Route::get('/contacts/{contact}', [ContactController::class, 'show']);
         Route::put('/contacts/{contact}', [ContactController::class, 'update']);
         Route::delete('/contacts/{contact}', [ContactController::class, 'destroy']);
@@ -93,6 +102,12 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/campaigns/{campaign}/status', [CampaignController::class, 'status']);
         Route::delete('/campaigns/{campaign}/contacts/{row}', [CampaignController::class, 'removeContact']);
         Route::delete('/campaigns/{campaign}', [CampaignController::class, 'destroy']);
+        Route::post('/campaigns/{campaign}/next', [CampaignController::class, 'next']);
+        Route::post('/campaigns/{campaign}/rows/{row}/result', [CampaignController::class, 'result']);
+        Route::get('/campaigns/{campaign}/report', [CampaignController::class, 'report']);
+        Route::get('/campaigns/{campaign}/report/export', [CampaignController::class, 'exportReport']);
+        Route::post('/campaigns/{campaign}/save-list', [CampaignController::class, 'saveList']);
+        Route::post('/campaigns/{campaign}/requeue', [CampaignController::class, 'requeue']);
 
         Route::get('/settings', [SettingsController::class, 'show']);
         Route::put('/settings', [SettingsController::class, 'update']);

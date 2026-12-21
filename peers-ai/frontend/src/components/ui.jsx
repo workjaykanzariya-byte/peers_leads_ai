@@ -1,4 +1,5 @@
-import { Children, createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { Children, createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { X, Loader2, Inbox as InboxIcon, CheckCircle2, AlertTriangle, Info, ChevronLeft, ChevronRight, ChevronDown, Eye, EyeOff, KeyRound } from 'lucide-react'
 
 import { get as apiGet } from '../lib/api'
@@ -267,18 +268,57 @@ export function Confirm({ open, title, text, confirmLabel = 'Confirm', danger, o
   )
 }
 
+// The panel is drawn on top of the whole page (not inside its column), so a narrow or scrolling column can never cut it off.
 export function Menu({ trigger, children, align = 'right', full = false }) {
   const [open, setOpen] = useState(false)
-  useEffect(() => {
-    if (!open) return
-    const h = () => setOpen(false)
-    setTimeout(() => window.addEventListener('click', h), 0)
-    return () => window.removeEventListener('click', h)
-  }, [open])
+  const [pos, setPos] = useState(null)
+  const anchor = useRef(null)
+  const panel = useRef(null)
+  useLayoutEffect(() => {
+    if (!open) { setPos(null); return }
+    const place = () => {
+      const r = anchor.current?.getBoundingClientRect()
+      if (!r || !panel.current) return
+      const gap = 4, edge = 8
+      const w = full ? r.width : panel.current.offsetWidth
+      const h = panel.current.scrollHeight + 2
+      const below = window.innerHeight - r.bottom - gap - edge
+      const above = r.top - gap - edge
+      const up = h > below && above > below
+      const maxHeight = Math.max(120, up ? above : below)
+      setPos({
+        left: Math.max(edge, Math.min(full || align === 'left' ? r.left : r.right - w, window.innerWidth - w - edge)),
+        top: up ? Math.max(edge, r.top - gap - Math.min(h, maxHeight)) : r.bottom + gap,
+        maxHeight,
+        ...(full ? { width: r.width } : {}),
+      })
+    }
+    place()
+    const outside = (e) => { if (!panel.current?.contains(e.target) && !anchor.current?.contains(e.target)) setOpen(false) }
+    const esc = (e) => e.key === 'Escape' && setOpen(false)
+    const moved = (e) => { if (!panel.current?.contains(e.target)) place() }
+    const size = new ResizeObserver(place)
+    size.observe(panel.current)
+    window.addEventListener('pointerdown', outside)
+    window.addEventListener('keydown', esc)
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', moved, true)
+    return () => {
+      size.disconnect()
+      window.removeEventListener('pointerdown', outside)
+      window.removeEventListener('keydown', esc)
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', moved, true)
+    }
+  }, [open, align, full])
   return (
     <div className="relative">
-      <div onClick={() => setOpen((o) => !o)}>{trigger}</div>
-      {open && <div className={cx('card absolute z-30 mt-1 min-w-48 overflow-hidden p-1 text-slate-700 shadow-xl dark:text-slate-200', full ? 'left-0 right-0' : align === 'right' ? 'right-0' : 'left-0')}>{children}</div>}
+      <div ref={anchor} onClick={() => setOpen((o) => !o)}>{trigger}</div>
+      {open && createPortal(
+        <div ref={panel} onClick={() => setOpen(false)} style={pos || { left: 0, top: 0, visibility: 'hidden' }}
+          className="card fixed z-[55] min-w-48 max-w-[calc(100vw-16px)] overflow-y-auto p-1 text-slate-700 shadow-xl scroll-thin dark:border-ink-700 dark:text-slate-200">{children}</div>,
+        document.body,
+      )}
     </div>
   )
 }

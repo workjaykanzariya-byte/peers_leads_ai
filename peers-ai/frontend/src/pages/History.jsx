@@ -5,12 +5,13 @@ import { del, get, post, qs, fmtDateTime, fmtDuration } from '../lib/api'
 import { Badge, Drawer, Empty, Loading, PageHeader, Pagination, Spinner, useAction, useLoad, useToast } from '../components/ui'
 
 const sentimentColor = { positive: 'green', neutral: 'gray', negative: 'red' }
+const LEAD = { interested: ['Interested', 'green'], call_back: ['Call back later', 'amber'], not_interested: ['Not interested', 'red'], do_not_call: ['Do not call', 'red'], wrong_number: ['Wrong number', 'gray'], unclear: ['Not clear', 'gray'] }
 const reasonLabel = { user_hangup: 'Caller hung up', end_call: 'Agent ended', transfer_call: 'Transferred', agent_transfer: 'Handed to agent', voicemail: 'Voicemail', no_answer: 'No answer', busy: 'Busy', dial_failed: 'Could not dial', max_duration: 'Time limit', silence: 'Silence' }
 
 export default function History({ kind }) {
   const chat = kind === 'chat'
   const [sp, setSp] = useSearchParams()
-  const [f, setF] = useState({ search: '', agent_id: '', successful: '', sentiment: '', channel: '', from: '', to: '', page: 1 })
+  const [f, setF] = useState({ search: '', agent_id: '', successful: '', lead: '', sentiment: '', channel: '', from: '', to: '', page: 1 })
   const { data: agentsData } = useLoad(() => get('/agents'), [])
   const { data, loading, reload } = useLoad(() => get('/calls' + qs({ kind: chat ? 'chat' : 'call', ...f })), [kind, JSON.stringify(f)])
   const [open, setOpen] = useState(null)
@@ -27,6 +28,7 @@ export default function History({ kind }) {
           <select className="input w-44" value={f.agent_id} onChange={(e) => set('agent_id', e.target.value)}><option value="">All agents</option>{(agentsData?.agents || []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select>
           {!chat && <select className="input w-36" value={f.channel} onChange={(e) => set('channel', e.target.value)}><option value="">Web and phone</option><option value="web_call">Web calls</option><option value="phone_call">Phone calls</option></select>}
           <select className="input w-36" value={f.successful} onChange={(e) => set('successful', e.target.value)}><option value="">Any outcome</option><option value="yes">Successful</option><option value="no">Not successful</option></select>
+          <select className="input w-36" value={f.lead} onChange={(e) => set('lead', e.target.value)}><option value="">Any lead status</option>{Object.entries(LEAD).map(([k, [l]]) => <option key={k} value={k}>{l}</option>)}</select>
           <select className="input w-32" value={f.sentiment} onChange={(e) => set('sentiment', e.target.value)}><option value="">Any mood</option><option value="positive">Positive</option><option value="neutral">Neutral</option><option value="negative">Negative</option></select>
           <input type="date" className="input w-36" value={f.from} onChange={(e) => set('from', e.target.value)} title="From" />
           <input type="date" className="input w-36" value={f.to} onChange={(e) => set('to', e.target.value)} title="To" />
@@ -34,7 +36,7 @@ export default function History({ kind }) {
         {loading ? <Loading /> : !data?.data?.length ? <Empty icon={chat ? MessagesSquare : HistoryIcon} title={chat ? 'No chats yet' : 'No calls yet'} text="Test an agent from its page and the conversation shows up here." /> : (
           <>
             <table className="table">
-              <thead><tr><th>Time</th><th>Agent</th>{!chat && <th>Type</th>}<th>{chat ? 'Messages' : 'Duration'}</th><th>Ended by</th><th>Outcome</th><th>Mood</th>{!chat && <th>Speed</th>}</tr></thead>
+              <thead><tr><th>Time</th><th>Agent</th>{!chat && <th>Type</th>}<th>{chat ? 'Messages' : 'Duration'}</th><th>Ended by</th><th>Outcome</th><th>Lead</th><th>Mood</th>{!chat && <th>Speed</th>}</tr></thead>
               <tbody>{data.data.map((c) => (
                 <tr key={c.id} className="cursor-pointer" onClick={() => get(`/calls/${c.uid}`).then(setOpen)}>
                   <td className="text-xs">{fmtDateTime(c.created_at)}{c.is_test && <Badge className="ml-1">Test</Badge>}</td>
@@ -43,6 +45,7 @@ export default function History({ kind }) {
                   <td className="text-xs tabular-nums">{chat ? (c.transcript || []).filter((m) => m.role !== 'action').length : fmtDuration(c.duration_ms)}</td>
                   <td className="text-xs">{c.status === 'ongoing' ? <Badge color="teal">Live</Badge> : reasonLabel[c.end_reason] || c.end_reason || '—'}</td>
                   <td>{c.analysis?.successful === true ? <Badge color="green">Successful</Badge> : c.analysis?.successful === false ? <Badge color="red">Not successful</Badge> : <span className="text-xs text-slate-400">—</span>}</td>
+                  <td>{LEAD[c.analysis?.custom?.lead_status] ? <Badge color={LEAD[c.analysis.custom.lead_status][1]}>{LEAD[c.analysis.custom.lead_status][0]}</Badge> : <span className="text-xs text-slate-400">—</span>}</td>
                   <td>{c.analysis?.sentiment ? <Badge color={sentimentColor[c.analysis.sentiment]}>{c.analysis.sentiment}</Badge> : '—'}</td>
                   {!chat && <td className="text-xs tabular-nums">{c.latency_ms ? `${(c.latency_ms / 1000).toFixed(1)}s` : '—'}</td>}
                 </tr>

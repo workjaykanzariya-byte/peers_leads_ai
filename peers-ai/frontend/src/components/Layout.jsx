@@ -1,7 +1,7 @@
 import { Suspense } from 'react'
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import {
-  Sparkles, Bot, BookOpen, Phone, PhoneOutgoing, History, MessagesSquare, Users, BarChart3, Activity, ClipboardCheck, Settings, LogOut, ChevronDown, Check, FolderKanban, Sun, Moon, Monitor, Smartphone,
+  Sparkles, Bot, BookOpen, Phone, PhoneOutgoing, History, MessagesSquare, Users, BarChart3, Activity, ClipboardCheck, Settings, LogOut, ChevronDown, Check, FolderKanban, Sun, Moon, Monitor, Smartphone, Megaphone, ListChecks,
 } from 'lucide-react'
 import { useAuth } from '../lib/auth'
 import { Avatar, Loading, Menu, MenuItem, cx } from './ui'
@@ -12,17 +12,21 @@ const NAV = [
   { section: 'Build' },
   { to: '/agents', label: 'Agents', icon: Bot },
   { to: '/knowledge-base', label: 'Knowledge base', icon: BookOpen },
-  { section: 'Deploy' },
-  { to: '/phone-numbers', label: 'Phone numbers', icon: Phone },
-  { to: '/dialer', label: 'Dialer', icon: PhoneOutgoing },
+  { section: 'Call' },
+  { to: '/campaigns', label: 'Campaigns', icon: Megaphone },
   { to: '/phone-link', label: 'Phone Link', icon: Smartphone },
+  { section: 'People' },
+  { to: '/leads', label: 'Leads', icon: Users },
+  { to: '/lists', label: 'Lists', icon: ListChecks },
   { section: 'Monitor' },
   { to: '/calls', label: 'Call history', icon: History },
   { to: '/chats', label: 'Chat history', icon: MessagesSquare },
-  { to: '/contacts', label: 'Contacts', icon: Users },
   { to: '/analytics', label: 'Analytics', icon: BarChart3 },
   { to: '/live', label: 'Live calls', icon: Activity },
   { to: '/quality', label: 'Call quality', icon: ClipboardCheck },
+  { section: 'Calling providers' },
+  { to: '/phone-numbers', label: 'Phone numbers', icon: Phone },
+  { to: '/dialer', label: 'Dialer', icon: PhoneOutgoing },
 ]
 
 export default function Layout() {

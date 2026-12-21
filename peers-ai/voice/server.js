@@ -3,6 +3,7 @@
 // Start: npm install, then node server.js. Needs a public https/wss address (server or tunnel), set as
 // "Voice service address" in Peers AI Settings > Calling. Keys live in Peers AI Settings, not here.
 import http from 'node:http'
+import https from 'node:https'
 import { WebSocketServer, WebSocket } from 'ws'
 import fs from 'node:fs'
 import { execFile, spawn } from 'node:child_process'
@@ -11,8 +12,13 @@ import { fileURLToPath } from 'node:url'
 // Read VOICE_SECRET and the API address from the backend .env (no secrets in this file).
 const env = Object.fromEntries(fs.readFileSync(new URL('../backend/.env', import.meta.url), 'utf8')
   .split(/\r?\n/).filter((l) => l && !l.startsWith('#') && l.includes('=')).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1).replace(/^"|"$/g, '')]))
-const API = process.env.PAI_API || 'http://127.0.0.1:8811/api'
-const SECRET = env.VOICE_SECRET || ''
+// peers-ai/.env.live (not in git), when present, sends calls to the live server so every computer sees them.
+const liveFile = new URL('../.env.live', import.meta.url)
+const live = fs.existsSync(liveFile) ? Object.fromEntries(fs.readFileSync(liveFile, 'utf8').split(/\r?\n/).filter((l) => l && !l.startsWith('#') && l.includes('='))
+  .map((l) => [l.slice(0, l.indexOf('=')).trim(), l.slice(l.indexOf('=') + 1).trim().replace(/^"|"$/g, '')])) : {}
+const API = process.env.PAI_API || (live.PAI_API ? `${live.PAI_API.replace(/\/$/, '')}/api` : 'http://127.0.0.1:8811/api')
+const SECRET = (live.PAI_API && live.VOICE_SECRET) || env.VOICE_SECRET || ''
+if (live.PAI_API) console.log(`Calls go to the live server: ${live.PAI_API}`)
 const PORT = Number(process.env.VOICE_PORT || 8812)
 
 const api = async (path, body) => {
@@ -23,26 +29,36 @@ const api = async (path, body) => {
 
 // Call recording: both sides as 8 kHz mu-law, mixed into one WAV at the end.
 const MU = (() => { const t = new Int16Array(256); for (let i = 0; i < 256; i++) { const u = ~i & 0xff, e = (u >> 4) & 7, m = u & 15; const v = (((m << 3) + 0x84) << e) - 0x84; t[i] = u & 0x80 ? -v : v } return t })()
+// HD calls (her voice is 16-bit sound at 16 kHz): the recording is 16 kHz too. Places are always counted in 8 kHz samples.
 const recorder = () => {
   const caller = [], agent = [] // agent: [{ at: sample, audio: Buffer }]
-  let heard = 0, agentEnd = 0
+  let heard = 0, agentEnd = 0, per = 1 // per: bytes of her voice for each 8 kHz sample
   return {
     caller(buf) { caller.push(buf); heard += buf.length },
-    agent(buf) { const at = Math.max(heard, agentEnd); agent.push({ at, audio: buf }); agentEnd = at + buf.length },
+    hd() { per = 4 },
+    agent(buf) { const at = Math.max(heard, agentEnd); agent.push({ at, audio: buf }); agentEnd = at + buf.length / per },
     cut() { // the agent was interrupted: drop what was not played yet
-      for (const a of agent) if (a.at + a.audio.length > heard) a.audio = a.audio.subarray(0, Math.max(0, heard - a.at))
+      for (const a of agent) if (a.at + a.audio.length / per > heard) a.audio = a.audio.subarray(0, Math.max(0, Math.floor(heard - a.at)) * per)
       agentEnd = Math.min(agentEnd, heard)
     },
     wav() {
-      const n = Math.max(heard, agentEnd)
-      if (n < 8000) return null
+      const x = per === 4 ? 2 : 1, n = Math.ceil(Math.max(heard, agentEnd)) * x
+      if (n < 8000 * x) return null
       const mix = new Int32Array(n)
       let o = 0
-      for (const b of caller) { for (let i = 0; i < b.length; i++) mix[o + i] += MU[b[i]]; o += b.length }
-      for (const a of agent) for (let i = 0; i < a.audio.length; i++) mix[a.at + i] += MU[a.audio[i]]
+      let last = 0
+      for (const b of caller) {
+        if (x === 2) for (let i = 0; i < b.length; i++) { const v = MU[b[i]]; mix[(o + i) * 2] += (last + v) >> 1; mix[(o + i) * 2 + 1] += v; last = v }
+        else for (let i = 0; i < b.length; i++) mix[o + i] += MU[b[i]]
+        o += b.length
+      }
+      for (const a of agent) {
+        if (x === 2) for (let i = 0, at = Math.round(a.at * 2); i + 1 < a.audio.length; i += 2) mix[at + i / 2] += a.audio.readInt16LE(i)
+        else for (let i = 0; i < a.audio.length; i++) mix[a.at + i] += MU[a.audio[i]]
+      }
       const out = Buffer.alloc(44 + n * 2)
       out.write('RIFF', 0); out.writeUInt32LE(36 + n * 2, 4); out.write('WAVEfmt ', 8); out.writeUInt32LE(16, 16); out.writeUInt16LE(1, 20); out.writeUInt16LE(1, 22)
-      out.writeUInt32LE(8000, 24); out.writeUInt32LE(16000, 28); out.writeUInt16LE(2, 32); out.writeUInt16LE(16, 34); out.write('data', 36); out.writeUInt32LE(n * 2, 40)
+      out.writeUInt32LE(8000 * x, 24); out.writeUInt32LE(16000 * x, 28); out.writeUInt16LE(2, 32); out.writeUInt16LE(16, 34); out.write('data', 36); out.writeUInt32LE(n * 2, 40)
       for (let i = 0; i < n; i++) out.writeInt16LE(Math.max(-32768, Math.min(32767, mix[i])), 44 + i * 2)
       return out
     },
@@ -57,8 +73,32 @@ const SARVAM_VOICE = { 'gu-IN': 'pooja_gu_conversational' }
 
 // Text to 8 kHz mu-law: Deepgram Aura for English, Sarvam for Indian languages.
 const LOCAL_AI = process.env.LOCAL_AI || 'http://127.0.0.1:8814' // free speech models on this PC (local_ai.py)
-const speak = async (text, call) => {
+// An agent may use the same speech models on a rented GPU instead (call.speech: { url, key }); without it, this PC is used.
+const speechUrl = (call) => call.speech.url
+// Calls to the rented GPU share open connections: a new secure connection for every sentence costs up to 0.7 s.
+const keepOpen = new https.Agent({ keepAlive: true, maxSockets: 8 })
+// onPart: gets the sound while it is still being made; returning false stops it.
+const gpuPost = (url, headers, body, again = true, onPart = null) => new Promise((ok, fail) => {
+  const q = https.request(url, { method: 'POST', agent: keepOpen, timeout: 60000, headers: { ...headers, 'Content-Length': Buffer.byteLength(body) } }, (r) => {
+    const parts = []
+    r.on('data', (d) => { parts.push(d); if (onPart && r.statusCode < 300 && onPart(d) === false) q.destroy(new Error('interrupted')) }); r.on('error', fail); r.on('aborted', () => fail(new Error('the voice stopped halfway')))
+    r.on('end', () => ok({ ok: r.statusCode < 300, status: r.statusCode, statusText: r.statusMessage, body: Buffer.concat(parts) }))
+  })
+  q.on('timeout', () => q.destroy(new Error('the GPU did not answer in time')))
+  // An idle connection may have been closed at the other end: try once more on a new one.
+  q.on('error', (e) => (again && q.reusedSocket && e.code === 'ECONNRESET' ? gpuPost(url, headers, body, false, onPart).then(ok, fail) : fail(e)))
+  q.end(body)
+})
+const speechAuth = (call) => (call.speech?.key ? { Authorization: `Bearer ${call.speech.key}` } : {})
+const speak = async (text, call, onPart) => {
   const lang = indianLang(text)
+  if (call.tts?.provider === 'local' && call.speech) {
+    const voice = call.voice?.provider === 'modal' ? call.voice.voice_id : call.tts.voice_sample
+    const r = await gpuPost(`${speechUrl(call)}/tts${onPart ? '-live' : call.hd ? '-hd' : ''}`, { 'Content-Type': 'application/json', ...speechAuth(call) }, JSON.stringify({ text, lang: lang || 'en', voice: voice || null }), true, onPart).catch((e) => ({ ok: false, statusText: e.message }))
+    if (!r.ok && r.statusText === 'interrupted') return null
+    if (!r.ok) { console.error('Modal voice:', r.status || '', r.statusText); return null }
+    return r.body
+  }
   if (call.tts?.provider === 'local') {
     const r = await fetch(`${LOCAL_AI}/tts`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, lang: lang || 'en', voice: call.tts.voice_sample || null }) }).catch((e) => ({ ok: false, statusText: e.message }))
     if (!r.ok) { console.error('local voice:', r.status || '', r.statusText); return null }
@@ -84,16 +124,18 @@ const speak = async (text, call) => {
 }
 
 // Free listening on this PC: detects when the caller starts and stops talking, then Whisper writes down the sentence.
-const localListener = ({ hint, pauseMs, onStart, onText }) => {
+const localListener = ({ call, hint, pauseMs, onStart, onText, onNothing = () => {}, agentTalking = () => false }) => {
   let parts = [], pre = [], speechMs = 0, silenceMs = 0, active = false, noise = 0.005, busyMs = 0
   const level = (b) => { let s = 0; for (let i = 0; i < b.length; i++) { const v = MU[b[i]] / 32768; s += v * v } return Math.sqrt(s / Math.max(1, b.length)) }
   const finish = async () => {
     const audio = Buffer.concat(parts); parts = []; active = false
-    if (speechMs < 250) return
-    const r = await fetch(`${LOCAL_AI}/stt${hint ? `?lang=${hint}` : ''}`, { method: 'POST', body: audio }).then((x) => x.json()).catch((e) => ({ error: e.message }))
-    if (r.error) return console.error('local listening:', r.error)
+    if (speechMs < 250) return onNothing()
+    const r = call.speech
+      ? await gpuPost(`${speechUrl(call)}/stt${call.listen || hint ? `?lang=${call.listen || hint}` : ''}`, speechAuth(call), audio).then((x) => JSON.parse(x.body)).catch((e) => ({ error: e.message }))
+      : await fetch(`${LOCAL_AI}/stt${hint ? `?lang=${hint}` : ''}`, { method: 'POST', body: audio }).then((x) => x.json()).catch((e) => ({ error: e.message }))
+    if (r.error) { console.error('local listening:', r.error); return onNothing() }
     if (process.env.VOICE_DEBUG) console.log(`heard (${r.lang}, ${r.ms} ms):`, r.text)
-    if (r.text) onText(r.text, r.lang)
+    if (r.text) onText(r.text, r.lang); else onNothing()
   }
   return {
     readyState: WebSocket.OPEN,
@@ -102,9 +144,11 @@ const localListener = ({ hint, pauseMs, onStart, onText }) => {
       const ms = b.length / 8, e = level(b), loud = e > Math.max(0.012, noise * 3)
       if (!active) {
         if (!loud) noise = noise * 0.95 + e * 0.05 // learn the background level from quiet moments only
-        pre.push(b); while (pre.length > 15) pre.shift()
-        busyMs = loud ? busyMs + ms : 0
-        if (busyMs >= 200) { active = true; parts = [...pre]; speechMs = busyMs; silenceMs = 0; onStart() }
+        // With Modal: while the agent talks, only about half a second of real talking interrupts it, not a cough, a "hmm" or line noise.
+        const firm = call.speech && agentTalking()
+        pre.push(b); while (pre.length > (call.speech ? 50 : 15)) pre.shift()
+        busyMs = loud ? busyMs + ms : firm ? Math.max(0, busyMs - ms / 2) : 0
+        if (busyMs >= (firm ? 500 : 200)) { active = true; parts = [...pre]; speechMs = busyMs; silenceMs = 0; onStart() }
         return
       }
       parts.push(b)
@@ -137,7 +181,18 @@ const server = http.createServer(async (req, res) => {
     if (!['dial', 'hangup', 'state'].includes(action)) { res.writeHead(404); res.end(''); return }
     const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', fileURLToPath(new URL('./phonelink.ps1', import.meta.url)), action]
     if (action === 'dial') args.push(String(q.get('number') || '').replace(/[^0-9+]/g, ''))
-    execFile('powershell', args, { timeout: 30000 }, (err, out) => { res.writeHead(err ? 500 : 200, { 'Content-Type': 'text/plain' }); res.end(err ? String(err.message) : out.trim()) })
+    execFile('powershell', args, { timeout: 75000 }, (err, out) => { res.writeHead(err ? 500 : 200, { 'Content-Type': 'text/plain' }); res.end(err ? String(err.message) : out.trim()) })
+    return
+  }
+  if (kind === 'relay') {
+    // The API on this PC asks Maya's brain on Modal through here, to reuse an open connection. Only from this PC, only to Modal.
+    const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) && !(req.headers['cf-connecting-ip'] || req.headers['cf-ray'] || req.headers['x-forwarded-for'])
+    const path = req.url.slice(`/relay/${provider}`.length)
+    if (!local || req.method !== 'POST' || !/^[a-z0-9-]+\.[a-z0-9-]+\.modal\.direct$/.test(provider || '') || path !== '/v1/chat/completions') { res.writeHead(403); res.end(''); return }
+    const parts = []
+    for await (const d of req) parts.push(d)
+    const r = await gpuPost(`https://${provider}${path}`, { 'Content-Type': 'application/json', Authorization: req.headers.authorization || '' }, Buffer.concat(parts)).catch((e) => ({ status: 502, body: Buffer.from(JSON.stringify({ error: e.message })) }))
+    res.writeHead(r.status, { 'Content-Type': 'application/json' }); res.end(r.body)
     return
   }
   if (kind === 'answer') {
@@ -163,15 +218,21 @@ wss.on('connection', (tw, req) => {
   const [, , , uidFromUrl] = req.url.split('/')
   let streamSid = null, call = null, dg = null, buffer = '', timer = null, speaking = false, busy = false, waitHello = false, endReason = 'user_hangup'
   // Phone Link calls: the agent's voice is played on this PC straight into the virtual cable (never the speakers).
+  let spare = null, noCutUntil = 0 // Modal calls keep a second player ready, so an interruption does not cost a second of silence
   let player = null, localOut = false, speakTimer = null, sayId = 0, speakUntil = 0
   const rec = recorder()
-  const startPlayer = () => {
-    player = spawn(process.env.PYTHON || 'python', [fileURLToPath(new URL('./pl_play.py', import.meta.url))], { stdio: ['pipe', 'ignore', 'pipe'] })
-    player.stderr.on('data', (d) => console.error('player:', String(d).trim()))
-    player.on('error', (e) => console.error('player:', e.message))
-    player.stdin.on('error', () => {})
+  const newPlayer = () => {
+    const p = spawn(process.env.PYTHON || 'python', [fileURLToPath(new URL('./pl_play.py', import.meta.url)), ...(call?.hd ? ['hd'] : [])], { stdio: ['pipe', 'ignore', 'pipe'] })
+    p.stderr.on('data', (d) => console.error('player:', String(d).trim()))
+    p.on('error', (e) => console.error('player:', e.message))
+    p.stdin.on('error', () => {})
+    return p
   }
+  const startPlayer = () => { player = spare || newPlayer(); spare = call?.speech ? newPlayer() : null }
+  // Modal calls: the sentences being said, so they can be finished when the interruption was only a noise.
+  let saying = [], unsaid = ''
   const stopSpeaking = () => {
+    unsaid = call?.speech ? saying.filter((x) => !x.end || x.end > Date.now() + 300).map((x) => x.text).join(' ') : ''
     rec.cut(); sayId++; speakUntil = 0
     if (localOut) { clearTimeout(speakTimer); player?.kill(); startPlayer() } else tw.send(JSON.stringify({ event: 'clear', streamSid }))
     speaking = false
@@ -184,13 +245,24 @@ wss.on('connection', (tw, req) => {
     speaking = true
     if (call.tts?.provider === 'local' && localOut) { // free voice: speak sentence by sentence so the first one starts sooner
       const id = ++sayId
-      for (const part of text.split(/(?<=[.!?।?])\s+/).filter(Boolean)) {
-        const a = await speak(part, call)
+      const list = text.split(/(?<=[.!?।?])\s+/).filter(Boolean)
+      saying = list.map((t) => ({ text: t, end: 0 })); unsaid = ''
+      for (const [n, part] of list.entries()) {
+        const play = (a) => {
+          rec.agent(a); player?.stdin.write(a); speaking = true
+          clearTimeout(speakTimer); speakUntil = Math.max(speakUntil, Date.now()) + a.length / (call.hd ? 32 : 8)
+          speakTimer = setTimeout(() => { speaking = false }, speakUntil - Date.now() + 300)
+        }
+        let half = Buffer.alloc(0) // HD calls: play each piece as it comes; a sample is 2 bytes, so an odd byte waits for the next piece
+        const a = await speak(part, call, call.hd ? (d) => {
+          if (id !== sayId) return false
+          const b = Buffer.concat([half, d]), even = b.length & ~1
+          half = Buffer.from(b.subarray(even)); if (even) play(Buffer.from(b.subarray(0, even)))
+        } : undefined)
         if (id !== sayId) return // interrupted
         if (!a) continue
-        rec.agent(a); player?.stdin.write(a)
-        clearTimeout(speakTimer); speakUntil = Math.max(speakUntil, Date.now()) + a.length / 8
-        speakTimer = setTimeout(() => { speaking = false }, speakUntil - Date.now() + 300)
+        if (!call.hd) play(a)
+        saying[n].end = speakUntil
       }
       return
     }
@@ -207,14 +279,16 @@ wss.on('connection', (tw, req) => {
   }
 
   const answer = async () => {
+    if (call.speech && busy) return // still answering: what was just said is kept and answered next
     const text = buffer.trim(); buffer = ''
     if (!text || busy) return
     busy = true
     try {
       const r = await api(`/voice/${call.uid}/turn`, { text })
+      call.listen = r.listen || null
       await say(r.reply)
-      if (r.end) setTimeout(() => tw.close(), 4000)
-    } catch (e) { console.error(e.message) } finally { busy = false }
+      if (r.end) setTimeout(() => tw.close(), call.speech && localOut ? Math.max(1500, speakUntil - Date.now() + 1000) : 4000) // Modal calls: let the goodbye finish
+    } catch (e) { console.error(e.message) } finally { busy = false; if (call?.speech && buffer.trim()) { clearTimeout(timer); timer = setTimeout(answer, 0) } }
   }
 
   tw.on('message', async (raw) => {
@@ -224,9 +298,11 @@ wss.on('connection', (tw, req) => {
       const p = m.start.customParameters || {}
       waitHello = p.wait_hello === '1' // we dialled out: greet once the person answers and speaks
       localOut = p.local_out === '1'
-      if (localOut) startPlayer()
       call = await api('/voice/start', { uid: uidFromUrl !== 'inbound' ? uidFromUrl : null, to: p.to, from: p.from, provider_call_id: m.start.callSid }).catch((e) => { console.error(e.message); tw.close(); return null })
       if (!call) return
+      // Her voice from Modal goes to the phone in HD: Phone Link and the phone take 16 kHz.
+      if (localOut && call.speech) { call.hd = true; rec.hd() }
+      if (localOut) startPlayer()
       api(`/voice/${call.uid}/warm`).catch(() => {}) // get the agent's model ready while the phone rings
       const lang = call.language || 'en-IN'
       // 'multi' = follow the caller: English/Hindi (mixed) plus a Gujarati listener; each sentence keeps the clearer result.
@@ -238,13 +314,16 @@ wss.on('connection', (tw, req) => {
         for (const k in heardBy) delete heardBy[k]
         if (!best?.text) return
         if (process.env.VOICE_DEBUG) console.log(`chosen (${best.lang}, ${best.conf.toFixed(2)}):`, best.text)
-        if (waitHello) { waitHello = false; buffer = ''; say(call.welcome); return }
+        if (waitHello && call.speech && /^[\W_]*((beep|ring|tring|ding|boop|music|you)[\W_]*)+$/i.test(best.text)) return // the ringing tone is not a person
+        if (waitHello) { if (call.speech) noCutUntil = Date.now() + 4000; waitHello = false; buffer = ''; say(call.welcome); return }
         buffer += ' ' + best.text; clearTimeout(timer); timer = setTimeout(answer, 0)
       }
       if (call.stt?.provider === 'local') {
-        dg = [localListener({
+        dg = [localListener({ call,
           hint: lang === 'multi' ? null : lang.slice(0, 2), pauseMs: call.pause_ms || 500,
-          onStart: () => { if (speaking && call.settings?.call?.interruptible !== false) stopSpeaking() },
+          agentTalking: () => speaking,
+          onNothing: () => { if (unsaid && !speaking && !busy && !buffer.trim()) { const t = unsaid; unsaid = ''; say(t) } }, // it was only a noise: finish the sentence
+          onStart: () => { if (Date.now() < noCutUntil) return; if (speaking && call.settings?.call?.interruptible !== false) stopSpeaking() },
           onText: (text, code) => { tw.send(JSON.stringify({ event: 'heard', streamSid })); heardBy.local = { lang: code, text, conf: 1 }; commit() },
         })]
         if (!waitHello) say(call.welcome)
@@ -282,7 +361,7 @@ wss.on('connection', (tw, req) => {
   })
   tw.on('close', () => {
     dg?.forEach((w) => w.close())
-    clearTimeout(speakTimer); player?.kill()
+    clearTimeout(speakTimer); player?.kill(); spare?.kill()
     if (!call) return
     const wav = rec.wav()
     const upload = wav
@@ -294,3 +373,13 @@ wss.on('connection', (tw, req) => {
 })
 
 server.listen(PORT, '127.0.0.1', () => console.log(`Peers AI voice service on http://127.0.0.1:${PORT} (put a public https address in front of it)`))
+
+// Every Phone Link call is moved to this PC by default. The helper that does it runs as long as this service does, however the service was started.
+// (It closes by itself when another one is already running; then this looks again every 30 s.)
+let watcher = null
+const keepWatching = () => {
+  watcher = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', fileURLToPath(new URL('./phonelink.ps1', import.meta.url)), 'watch'], { stdio: 'ignore', windowsHide: true })
+  watcher.on('error', (e) => console.error('transfer helper:', e.message))
+  watcher.on('exit', () => setTimeout(keepWatching, 30000))
+}
+if (process.platform === 'win32' && PORT === 8812) { keepWatching(); process.on('exit', () => watcher?.kill()) }
