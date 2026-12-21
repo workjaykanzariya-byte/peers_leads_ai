@@ -219,13 +219,25 @@ export default function PhoneLink() {
   })
   const hangUp = (ws, reason) => { if (ws?.readyState === 1) { ws.send(JSON.stringify({ event: 'stop', reason })); ws.close() } }
 
+  // Start a call on the server. Genie's GPU sleeps when nobody calls; then the server answers 503 and wakes it up (about 1 minute),
+  // so wait and try again instead of giving up.
+  const startCall = async (body) => {
+    for (let t = 0; ; t++) {
+      try { return await post('/calls/start', body) } catch (e) {
+        if (e.status !== 503 || t >= 24 || stopList.current) throw e
+        if (t === 0) log('Genie is waking up, about 1 minute. The call starts by itself.')
+        await wait(10000)
+      }
+    }
+  }
+
   // One call you started or answered yourself in Phone Link.
   const startOne = async () => {
     if (!agentId) return toast('Pick an agent first', 'error')
     setState('starting'); setLines([])
     try {
       const s = await openSession()
-      const { call } = await post('/calls/start', { agent_id: Number(agentId), channel: 'phone_link', number, test: false })
+      const { call } = await startCall({ agent_id: Number(agentId), channel: 'phone_link', number, test: false })
       setState('live'); log('Agent connected. Talk on the call.')
       await connect(s, call, { waitHello: false, to: number })
       log('Call ended.')
@@ -237,7 +249,7 @@ export default function PhoneLink() {
   const callOne = async (s, { number, name, agentId: aid, campaignId }) => {
     let uid = null
     try {
-      const { call } = await post('/calls/start', { agent_id: Number(aid), channel: 'phone_link', number, test: false, variables: name ? { name } : {}, ...(campaignId ? { campaign_id: Number(campaignId) } : {}) })
+      const { call } = await startCall({ agent_id: Number(aid), channel: 'phone_link', number, test: false, variables: name ? { name } : {}, ...(campaignId ? { campaign_id: Number(campaignId) } : {}) })
       uid = call.uid
       const result = await phone('dial', number)
       if (!/dialing/.test(result)) throw new Error(`Phone Link could not dial: ${result}`)
