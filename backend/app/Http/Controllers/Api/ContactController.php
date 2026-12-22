@@ -280,11 +280,13 @@ class ContactController extends Controller
     public function export(Request $r)
     {
         $rows = $this->query($r)->orderBy('id')->get();
-        $cols = ['first_name', 'last_name', 'job_title', 'headline', 'company', 'industry', 'location', 'linkedin_url', 'email', 'phone', 'icp_score', 'connection_status', 'lead_status', 'tags'];
+        $cols = ['first_name', 'last_name', 'job_title', 'headline', 'company', 'industry', 'location', 'linkedin_url', 'email', 'phone', 'other_phones', 'website', 'icp_score', 'connection_status', 'lead_status', 'tags'];
         $out = fopen('php://temp', 'r+');
         fputcsv($out, $cols);
         foreach ($rows as $c) {
-            fputcsv($out, array_map(fn ($k) => is_array($c->$k) ? implode(', ', $c->$k) : $c->$k, $cols));
+            // Numbers added by hand on the contact ("Add number"), with their label.
+            $other = collect($c->extra_phones ?? [])->map(fn ($p) => trim(($p['number'] ?? '').(! empty($p['label']) ? " ({$p['label']})" : '')))->filter()->implode(', ');
+            fputcsv($out, array_map(fn ($k) => $k === 'other_phones' ? $other : (is_array($c->$k) ? implode(', ', $c->$k) : $c->$k), $cols));
         }
         rewind($out);
 

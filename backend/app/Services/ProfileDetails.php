@@ -21,7 +21,7 @@ class ProfileDetails
             $upd['connected_at'] = $c->connected_at ?? now();
         }
         $ci = $r['contact_info'] ?? null;
-        if ($ci) {
+        if (is_array($ci)) { // read, even when the person shares no email or phone (so it is not read again and again)
             if (! empty($ci['emails'][0]) && (! $c->email || $c->email_status === 'guessed')) {
                 $upd['email'] = $ci['emails'][0];
                 $upd['email_status'] = 'linkedin';

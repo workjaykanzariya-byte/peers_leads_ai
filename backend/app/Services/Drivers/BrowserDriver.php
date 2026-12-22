@@ -98,7 +98,8 @@ class BrowserDriver implements LinkedinDriver
 
     public function details(LinkedinAccount $a, Contact $c): array
     {
-        return $this->run($a, 'details', $this->profile($c), 240);
+        // Connections: also open their Contact info (email and phone, when they share it on LinkedIn).
+        return $this->run($a, 'details', $this->profile($c) + ['contact_info' => $c->connection_status === 'connected'], 240);
     }
 
     public function posts(LinkedinAccount $a, Contact $c, bool $debug = false): array

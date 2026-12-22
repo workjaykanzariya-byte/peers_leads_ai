@@ -72,7 +72,9 @@ class BackgroundTask
             } elseif ($task === 'refresh_details') {
                 // Photos, Contact info (1st-degree) and company details, one profile at a time.
                 $q = Contact::where('workspace_id', $ws)->whereNotNull('linkedin_url')->where('blocked', false);
-                ! empty($payload['ids']) ? $q->whereIn('id', $payload['ids']) : $q->whereNull('avatar_url');
+                // Without a choice: everyone without a photo, and connections whose email and phone were never read.
+                ! empty($payload['ids']) ? $q->whereIn('id', $payload['ids']) : $q->where(fn ($w) => $w->whereNull('avatar_url')
+                    ->orWhere(fn ($x) => $x->where('connection_status', 'connected')->whereRaw("not coalesce(jsonb_exists(custom_fields, 'linkedin_contact_info'), false)")));
                 $list = $q->orderByRaw("connection_status = 'connected' desc")->orderBy('id', 'desc')->limit((int) ($payload['limit'] ?? 200))->get();
                 $done = 0;
                 foreach ($list as $i => $c) {
