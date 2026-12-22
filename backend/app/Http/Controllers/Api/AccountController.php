@@ -161,7 +161,8 @@ class AccountController extends Controller
     public function remoteInput(Request $r, LinkedinAccount $account)
     {
         $s = $this->remoteSession($account);
-        $events = $r->validate(['events' => 'required|array|max:50', 'events.*.type' => 'required|in:click,wheel,text,key'])['events'];
+        $r->validate(['events' => 'required|array|max:50', 'events.*.type' => 'required|in:click,wheel,text,key']);
+        $events = (array) $r->input('events'); // validate() keeps only the checked "type", which dropped the click spot and the typed text
         try {
             \Illuminate\Support\Facades\Http::timeout(10)->withBody(json_encode(array_map(fn ($e) => array_intersect_key($e, array_flip(['type', 'x', 'y', 'dy', 'text', 'key'])), $events)), 'application/json')
                 ->post('http://127.0.0.1:'.BrowserDriver::REMOTE_PORT.'/input?t='.$s['token']);
