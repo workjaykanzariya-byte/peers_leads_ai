@@ -13,7 +13,7 @@ const KEYS = ['Backspace', 'Tab', 'Enter', 'Escape', 'Delete', 'ArrowLeft', 'Arr
  * Shows the LinkedIn sign-in window that runs on the office PC, inside the website.
  * The person clicks and types here themselves; their key presses go straight to LinkedIn's page.
  */
-export default function RemoteSignIn({ accountId, onClosed }) {
+export default function RemoteSignIn({ accountId, token, onClosed }) {
   const [src, setSrc] = useState(null)
   const [note, setNote] = useState('Starting the LinkedIn sign-in window…')
   const box = useRef(null)
@@ -26,7 +26,9 @@ export default function RemoteSignIn({ accountId, onClosed }) {
     const loop = async () => {
       while (!stop) {
         try {
-          const res = await api(`/linkedin-accounts/${accountId}/remote-frame`, { raw: true })
+          // With the one-time key the picture comes straight from the sign-in window (fast); else through the API.
+          let res = token ? await fetch(`/remote-view/frame?t=${token}`, { cache: 'no-store' }) : await api(`/linkedin-accounts/${accountId}/remote-frame`, { raw: true })
+          if (token && res.status === 502) res = { status: 409 } // the window has closed (or is still starting)
           if (res.status === 200) {
             const url = URL.createObjectURL(await res.blob())
             setSrc(url)
@@ -39,15 +41,16 @@ export default function RemoteSignIn({ accountId, onClosed }) {
             setNote(`Starting the LinkedIn sign-in window… ${Math.round((Date.now() - t0) / 1000)} s (this can take up to a minute)`)
           }
         } catch { /* keep trying */ }
-        await new Promise((r) => setTimeout(r, 400))
+        await new Promise((r) => setTimeout(r, token ? 150 : 400))
       }
     }
     loop()
     const flush = setInterval(() => {
       if (!queue.current.length) return
       const events = queue.current.splice(0, 50)
-      post(`/linkedin-accounts/${accountId}/remote-input`, { events }).catch(() => {})
-    }, 120)
+      if (token) fetch(`/remote-view/input?t=${token}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(events) }).catch(() => {})
+      else post(`/linkedin-accounts/${accountId}/remote-input`, { events }).catch(() => {})
+    }, token ? 60 : 120)
     box.current?.focus()
     // Catch typing anywhere on the page while this view is open, whatever has the focus.
     const onKey = (ev) => {
@@ -59,7 +62,7 @@ export default function RemoteSignIn({ accountId, onClosed }) {
     window.addEventListener('keydown', onKey, true)
     window.addEventListener('paste', onPaste, true)
     return () => { stop = true; clearInterval(flush); if (last) URL.revokeObjectURL(last); window.removeEventListener('keydown', onKey, true); window.removeEventListener('paste', onPaste, true) }
-  }, [accountId])
+  }, [accountId, token])
 
   const sendRef = useRef(null)
   const send = (e) => {

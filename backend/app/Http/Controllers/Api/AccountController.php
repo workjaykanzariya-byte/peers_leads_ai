@@ -218,7 +218,9 @@ class AccountController extends Controller
                 BrowserDriver::openLogin($account, $token);
             }
 
-            return ['ok' => true, 'status' => $account->status, 'remote' => true];
+            // The one-time key lets this signed-in person's page fetch the picture and send clicks straight to the
+            // sign-in window (nginx /remote-view/), without starting PHP for every picture: much faster on the small server.
+            return ['ok' => true, 'status' => $account->status, 'remote' => true, 'view_token' => \Illuminate\Support\Facades\Cache::get('remote-login')['token'] ?? null];
         }
         if ($r->boolean('open_login')) {
             BrowserDriver::openLogin($account);

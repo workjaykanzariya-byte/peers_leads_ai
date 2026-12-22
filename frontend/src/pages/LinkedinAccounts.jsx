@@ -84,7 +84,7 @@ function AccountSettings({ account, kbs, max, onSaved, onClose }) {
                 const r = await run(() => post(`/linkedin-accounts/${a.id}/reconnect`, { open_login: true, remote }))
                 if (!r) return
                 if (r.ok === false) { toast(r.error || 'Could not open the sign-in window', 'error'); return }
-                if (remote) setRemoteView(true)
+                if (remote) setRemoteView(r.view_token || true)
                 else if (r.message) toast('Sign-in window opened. Sign in to LinkedIn there; it closes by itself when done.', 'info')
                 setWaiting(true)
                 const until = Date.now() + 10 * 60 * 1000
@@ -97,7 +97,7 @@ function AccountSettings({ account, kbs, max, onSaved, onClose }) {
               }}><LogIn className="h-4 w-4" />{waiting ? 'Waiting for you to sign in…' : 'Open sign-in window'}</button>
               <button className="btn-secondary" disabled={busy} onClick={async () => { const r = await run(() => post(`/linkedin-accounts/${a.id}/reconnect`)); if (r) { toast(r.ok ? 'Session is signed in' : `Not signed in${r.error ? `: ${r.error}` : ''}`, r.ok ? 'success' : 'error'); onSaved({ ...a, status: r.status }) } }}><RefreshCw className="h-4 w-4" />Check session</button>
             </div>
-            {remoteView && <RemoteSignIn accountId={a.id} onClosed={() => setRemoteView(false)} />}
+            {remoteView && <RemoteSignIn accountId={a.id} token={typeof remoteView === 'string' ? remoteView : null} onClosed={() => setRemoteView(false)} />}
           </> : <p className="text-slate-500">This account is simulated. It never touches LinkedIn. Acceptances and replies are generated so you can test campaigns, limits and the inbox safely.</p>}
         </div>}
       </div>
